@@ -26,6 +26,10 @@ import {
 } from '@ant-design/icons'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import ReactMarkdown from 'react-markdown'
+// 新增引入
+import remarkGfm from 'remark-gfm'
+import { gfmComponents } from '@/components/markdownComponents'
+
 import {
   deleteDocument,
   getDocument,
@@ -64,22 +68,18 @@ const DELETABLE_STATUSES: ReadonlySet<DocumentRead['status']> = new Set([
 interface ChunksQueryResult {
   isLoading: boolean
   data:
-
     | {
         items: DocumentChunkRead[]
         total: number
         stats:
-
           | {
               total: number
               avg_length: number
               min_length: number
               max_length: number
             }
-
           | null
       }
-
     | undefined
 }
 
@@ -316,7 +316,10 @@ function MarkdownPreview({ url }: { url: string }) {
   if (content === null) return <Skeleton active />
   return (
     <div style={{ padding: 16, maxHeight: 600, overflow: 'auto' }}>
-      <ReactMarkdown>{content}</ReactMarkdown>
+      {/* 修改了这里，增加 remarkPlugins 和 components */}
+      <ReactMarkdown remarkPlugins={[remarkGfm]} components={gfmComponents}>
+        {content}
+      </ReactMarkdown>
     </div>
   )
 }

@@ -6,7 +6,8 @@ from uuid import UUID
 from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.db.models import DocumentChunk
+from sqlalchemy.orm import selectinload
+from app.db.models import Document,DocumentChunk
 
 @dataclass(frozen=True)
 class ChunkStats:
@@ -90,6 +91,34 @@ class DocumentChunkRepository:
             min_length=int(row.min_len or 0),
             max_length=int(row.max_len or 0),
         )
+
+    async def vector_search(
+            self,
+            query_embedding: list[float],
+            top_k: int,
+    ) ->list[tuple[DocumentChunk,float]]:
+        """ 按cosine 距离做top-k向量检索。
+        - 仅检索状态为ready的文档（避免拿到尚未完成入库的脏chunk）
+        - 返回（chunk,distance)列表，distance越小越相似（pgvector cosine_distance
+        - 用selectinload 把所属Document 一并加载，方便上层直接读document.name
+        而不会在发 N次lazy load查询
+        """
+        distance = DocumentChunk.embedding.cosine_distance(query_embedding)
+
+        stmt = (
+            select(DocumentChunk,distance.label("distance"))
+            .join(Document,Document.id == DocumentChunk.document_id)
+            .where(Document.status == "ready")
+            .order_by(distance.asc())
+            .limit(top_k)
+            .limit(top_k)
+            .options(selectinload(DocumentChunk.document))
+        )
+        rows = (await self.session.execute(stmt)).all()
+        return [(chunk,float(distance)) for chunk,distance in rows]
+
+
+
 
 
 

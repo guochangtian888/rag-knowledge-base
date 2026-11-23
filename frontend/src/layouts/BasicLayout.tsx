@@ -22,8 +22,8 @@ const menuItems = [
   {
     key: '/chat',
     icon: <MessageOutlined />,
-    label: '知识问答',
-    disabled: true,
+    // 修改了这里：去掉了 disabled: true，并加上了 Link 跳转
+    label: <Link to="/chat">知识问答</Link>,
   },
 ]
 

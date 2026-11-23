@@ -34,6 +34,22 @@ class Settings(BaseSettings):
     upload_max_size_mb: int = 50
     chunk_size: int = 600
     chunk_overlap: int = 60
+    # ===== chat 模型（DashScope OpenAI 兼容协议)==========
+    # 默认与embedding同base_url
+    chat_api_key: str = ""
+    chat_base_url: str = "https://dashscope.aliyuncs.com/compatible-mode/v1"
+    chat_model: str = "qwen-plus"
+
+    # 检索与问答
+    # 检索 top-k:交给LLM的候选chunk数量
+    retrieval_top_k: int = 5
+
+    # 拒答阈值 cosine similarity(=1-cosine_distance)的下限
+    # top-k 中最高分仍低于此值，直接拒答，不调LLM
+    retrieval_min_score: float = 0.6
+
+    # 多轮窗口：load_context 节点取最进多少轮塞进prompt
+    chat_history_window: int = 5
 
     @property
     def cos_configured(self) -> bool:
