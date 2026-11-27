@@ -51,6 +51,12 @@ class Settings(BaseSettings):
     # 多轮窗口：load_context 节点取最进多少轮塞进prompt
     chat_history_window: int = 5
 
+    # === Query优化（第5章）======
+    # 关掉route_query节点强制走original，方便对比有/无路由的效果
+    query_route_enabled: bool = True
+    # Multi-query 策略生成的子查询数量，过大会增加embedding成本
+    multi_query_count: int = 3
+
     @property
     def cos_configured(self) -> bool:
         return bool(self.cos_secret_id and self.cos_secret_key and self.cos_bucket)

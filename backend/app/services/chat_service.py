@@ -11,7 +11,7 @@ from app.db.repositories.conversation_repo import ConversationRepository
 from app.db.session import AsyncSessionLocal
 from app.retrieval.vector_retriever import RetrievedChunk
 from app.workflows.nodes import (
-    load_context, normalize_query, retrieve, stream_generate,
+    load_context, normalize_query, retrieve, stream_generate,route_query
 )
 from app.workflows.rag_state import RAGState
 
@@ -32,6 +32,18 @@ def _serialize_citation(chunk: RetrievedChunk, ordinal: int) -> dict:
         "section_path": chunk.section_path,
         "score": round(chunk.score, 4),
         "quote": chunk.content,
+    }
+
+def _build_query_route_payload(state: RAGState) -> dict:
+    """ SSE / metadata 共用的 query_route 载荷格式。
+    始终携带 4 个可选字段（None也保留），前端可根据此判断展示哪种调试面板。
+    """
+    return {
+        "route": state.get("route","original"),
+        "query": state.get("query",""),
+        "rewritten_query": state.get("rewritten_query"),
+        "hyde_answer": state.get("hyde_answer"),
+        "multi_queries": state.get("multi_queries"),
     }
 
 
@@ -85,7 +97,12 @@ class ChatService:
         assistant_msg = ConversationRepository.make_assistant_message(
             state["conversation_id"],
             content=state["answer"],
-            extra_metadata={"refused": bool(state.get("refused"))},
+
+            # 把query路由结果持久化到metadata字段，刷新历史时前端调试面板还能继续展示
+            extra_metadata={
+                "refused": bool(state.get("refused")),
+                "query_route": _build_query_route_payload(state),
+            }
         )
         await conv_repo.add_message([assistant_msg])
 
@@ -125,14 +142,14 @@ class ChatService:
                     "question": question,
                 }
 
-                # 1. 加载上下文 + 改写查询
+                # 1. 加载上下文（仅历史消息，本轮user尚未入库） + 改写查询 + 路由
                 state.update(await load_context(state, session))
                 logger.info(f"[Step 1] 历史消息加载完成，共 {len(state.get('chat_history', []))} 条记录")
 
                 state.update(await normalize_query(state))
                 # 重点观察：改写后的 query 是否偏离了用户的原始意图
                 logger.info(f"[Step 1] 查询改写完成，最终用于检索的 Query: {state.get('query')}")
-
+                state.update(await route_query(state))
                 # 2. user 消息落库
                 await self._persist_user_message(state, session)
 
@@ -141,7 +158,13 @@ class ChatService:
                     "data": {"user_message_id": str(state["user_message_id"])},
                 }
 
-                # 3. retrieve（含拒答判定）
+                # 把query路由结果推给前端调试面板（始终发送，前端按route选择渲染）
+                yield {
+                    "event": "query_route",
+                    "data": _build_query_route_payload(state),
+                }
+
+                # 3. retrieve（含拒答判定）-》先把引用发给前端，让参考资料面板立刻可见
                 state.update(await retrieve(state, session))
 
                 # 重点观察：打印检索到的片段数量、最高相似度分数，以及前几个片段的摘要

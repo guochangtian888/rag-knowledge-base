@@ -4,11 +4,18 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field
 
 MessageRoleValue = Literal["user", "assistant", "system"]
-
-
+QueryRouteValue = Literal["original","rewrite","hyde","multi_query"]
 class ConversationCreate(BaseModel):
     title: str = Field("新对话", min_length=1, max_length=256)
 
+
+class QueryRouteRead(BaseModel):
+    """ query优化的调试快照。仅assistant消息会带，前端用于渲染调试面板"""
+    route: QueryRouteValue
+    query: str
+    rewritten_query: str | None = None
+    hyde_answer: str | None = None
+    multi_queries: list[str] | None = None
 
 class ConversationRead(BaseModel):
     model_config = ConfigDict(from_attributes=True)
@@ -51,18 +58,39 @@ class MessageRead(BaseModel):
     content: str
     created_at: datetime
     citations: list[CitationRead] = Field(default_factory=list)
+    # assistant 消息的路由调试信息：user/旧消息为 None
+    query_route: QueryRouteRead | None = None
 
     @classmethod
     def from_orm(cls, message) -> "MessageRead": # type: ignore[untyped-def]
+        is_assistant = message.role == "assistant"
         return cls(
             id=message.id,
             role=message.role,
             content=message.content,
             created_at=message.created_at,
             citations=[CitationRead.from_orm(citation) for citation in message.citations]
-            if message.role == "assistant"
+            # if message.role == "assistant"
+            if is_assistant
             else [],
+            query_route=_parse_query_route(message.extra_metadata)
+            if is_assistant
+            else None,
         )
+
+def _parse_query_route(metadata: dict | None) -> QueryRouteRead | None:
+    """ 从message.metadata中提取query_route字段。
+    历史消息没有这个字段，非法/缺失时静默返回None,不阻断接口。"""
+    if not metadata:
+        return None
+    raw = metadata.get("query_route")
+    if not isinstance(raw, dict):
+        return None
+    try:
+        return QueryRouteRead.model_validate(raw)
+    except Exception:
+        return None
+
 
 class ConversationDetail(BaseModel):
     """ 会话详情： 会话本身+历史消息（含引用）"""
