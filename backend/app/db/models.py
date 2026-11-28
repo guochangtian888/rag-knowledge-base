@@ -23,6 +23,7 @@ from uuid import UUID, uuid4
 from pgvector.sqlalchemy import Vector
 from sqlalchemy import (
     BigInteger,
+    Computed,
     DateTime,
     ForeignKey,
     Integer,
@@ -31,7 +32,7 @@ from sqlalchemy import (
     func,
 )
 
-from sqlalchemy.dialects.postgresql import JSONB,UUID as PGUUID
+from sqlalchemy.dialects.postgresql import JSONB,TSVECTOR,UUID as PGUUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship, mapper
 
 from app.core.config import settings
@@ -92,6 +93,14 @@ class DocumentChunk(Base):
     chunk_hash: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
     extra_metadata: Mapped[dict] = mapped_column(
         "metadata", JSONB, nullable=False, default=dict
+    )
+    # 中文检索索引列
+    # GENERATED ALWAYS 由postgreSQL 根据 content 自动维护，应用层不写、只读。
+    # SQLAlchemy 看到 Computed(persisted=true)会自动从insert/update中排除该列。
+    content_tsv: Mapped[str] = mapped_column(
+        TSVECTOR,
+        Computed("to_tsvector('chinese_zh', content)", persisted=True),
+        nullable=False,
     )
 
     created_at: Mapped[datetime] = mapped_column(
@@ -196,3 +205,7 @@ class AnswerCitation(Base):
     quote: Mapped[str] = mapped_column(Text, nullable=False)
 
     message: Mapped[Message] = relationship(back_populates="citations")
+
+    # 混合检索调试元数据：sources/vector_rank/key_rank/*_score/rrf_score
+    # 用JSONB而非拆列，后续rerank章节会继续加字段，scheme不稳定时更友好
+    retrieval_meta: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
