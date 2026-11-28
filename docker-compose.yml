@@ -1,6 +1,15 @@
 services:
   postgres:
-    image: pgvector/pgvector:pg16
+    # 1. 注释掉原来的 image
+    # image: pgvector/pgvector:pg16
+
+    # 2. 加上 build 指令
+    build:
+      context: .
+      dockerfile: postgres.Dockerfile
+    # 3. 给构建出来的镜像起个名字
+    image: rag-kb-postgres:pg16
+
     container_name: rag-kb-postgres
     restart: unless-stopped
     environment:

@@ -1,4 +1,4 @@
-from dataclasses import dataclass
+from dataclasses import dataclass,field
 from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -11,7 +11,13 @@ from app.ingestion.embedder import get_embeddings
 class RetrievedChunk:
     """ 检索结果中单个 chunk 的展示视图。
 
-    score是cosine similarity（已统一成“越大越相似”） 便于上层做阈值判断。
+    score 是统一后的 “越大越相似”分数：
+    - 向量路：cosine similarity -》[0,1]
+    - 关键词路：ts_rank （无固定上届，相对比较有意义）
+    - 混合路：RRF 融合分（参考rrf_score字段）
+    sources/ vector_rank/keyword_rank/rrf_score 是第6章的调试字段，
+    用于让前端看清楚“这条引用从哪条路召回。各自第几名”。
+    单路检索时只有该路的rank有值，混合检索后字段会同时填上。
     """
     chunk_id: UUID
     document_id: UUID
@@ -20,6 +26,12 @@ class RetrievedChunk:
     page_no: int | None
     section_path: str | None
     score: float
+    sources: tuple[str, ...] = field(default_factory=tuple)
+    vector_rank: int | None = None
+    vector_score: float | None = None # 原始cosine similarity（向量路命中时填充）
+    keyword_rank: int | None = None
+    keyword_score: float | None = None # 原始 ts_rank （关键词命中时填充）
+    rrf_score: float | None = None
 
 
 class VectorRetriever:
@@ -42,8 +54,12 @@ class VectorRetriever:
                 # pgvector cosine_distance ∈ [0, 2]; 标准化为 similarity
                 # 同方向归一化向量下, distance ∈ [0, 1], similarity ∈ [0, 1]
                 score=1.0 - distance,
+                sources=("vector",),
+                vector_rank=rank,
+                vector_score=1.0 - distance,
             )
-            for chunk, distance in rows
+            # for chunk, distance in rows
+            for rank, (chunk,distance) in enumerate(rows,start=1)
         ]
 
 

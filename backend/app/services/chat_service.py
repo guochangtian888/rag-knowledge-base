@@ -32,6 +32,7 @@ def _serialize_citation(chunk: RetrievedChunk, ordinal: int) -> dict:
         "section_path": chunk.section_path,
         "score": round(chunk.score, 4),
         "quote": chunk.content,
+        "retrieval_meta": _build_retrieval_meta(chunk),
     }
 
 def _build_query_route_payload(state: RAGState) -> dict:
@@ -45,6 +46,25 @@ def _build_query_route_payload(state: RAGState) -> dict:
         "hyde_answer": state.get("hyde_answer"),
         "multi_queries": state.get("multi_queries"),
     }
+
+def _build_retrieval_meta(chunk: RetrievedChunk) -> dict:
+    """ 混合检索调试元数据 """
+    return {
+        "sources": list(chunk.sources),
+        "vector_rank": chunk.vector_rank,
+        "vector_score": (
+            round(chunk.vector_score, 4) if chunk.vector_score is not None else None
+        ),
+        "keyword_rank": chunk.keyword_rank,
+        "keyword_score": (
+            round(chunk.keyword_score, 4) if chunk.keyword_score is not None else None
+        ),
+        # rrf_score 保留6位是因为它本身很小，保留4位会丢精度
+        "rrf_score": (
+            round(chunk.rrf_score, 6) if chunk.rrf_score is not None else None
+        ),
+    }
+
 
 
 class ChatService:
@@ -116,6 +136,7 @@ class ChatService:
                     document_name=chunk.document_name,
                     page_no=chunk.page_no,
                     quote=chunk.content,
+                    retrieval_meta=_build_retrieval_meta(chunk),
                 )
                 for ordinal, chunk in enumerate(
                     state.get("retrieved_chunks", []), start=1
@@ -165,7 +186,7 @@ class ChatService:
                 }
 
                 # 3. retrieve（含拒答判定）-》先把引用发给前端，让参考资料面板立刻可见
-                state.update(await retrieve(state, session))
+                state.update(await retrieve(state))
 
                 # 重点观察：打印检索到的片段数量、最高相似度分数，以及前几个片段的摘要
                 chunks = state.get("retrieved_chunks", [])

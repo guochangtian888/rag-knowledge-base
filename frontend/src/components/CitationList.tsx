@@ -43,30 +43,40 @@ export const CitationList = forwardRef<CitationListHandle, CitationListProps>(
 
     if (citations.length === 0) return null
 
-    const items = citations.map((c) => ({
-      key: panelKey(c),
-      label: (
-        <span id={anchorId(messageId, c.ordinal)}>
-          <Tag color="blue" style={{ marginInlineEnd: 8 }}>{`[${c.ordinal}]`}</Tag>
-          {c.document_id ? (
-            <Link to={`/documents/${c.document_id}`}>{c.document_name}</Link>
-          ) : (
-            <span>{c.document_name}</span>
-          )}
-          {c.page_no != null ? (
-            <span style={{ marginInlineStart: 8, color: '#999' }}>第 {c.page_no} 页</span>
-          ) : null}
-        </span>
-      ),
-      children: (
-        <Paragraph
-          style={{ whiteSpace: 'pre-wrap', marginBottom: 0, color: '#555' }}
-          ellipsis={{ rows: 6, expandable: true, symbol: '展开' }}
-        >
-          {c.quote}
-        </Paragraph>
-      ),
-    }))
+    // 修改点 1：将 map 内的直接返回对象，改成了包含业务逻辑的代码块
+    const items = citations.map((c) => {
+      const sourceTag = formatSourceTag(c.retrieval_meta?.sources)
+      return {
+        key: panelKey(c),
+        label: (
+          <span id={anchorId(messageId, c.ordinal)}>
+            <Tag color="blue" style={{ marginInlineEnd: 8 }}>{`[${c.ordinal}]`}</Tag>
+            {/* 修改点 2：新增 SourceTag 渲染 */}
+            {sourceTag ? (
+              <Tag color={sourceTag.color} style={{ marginInlineEnd: 8 }}>
+                {sourceTag.label}
+              </Tag>
+            ) : null}
+            {c.document_id ? (
+              <Link to={`/documents/${c.document_id}`}>{c.document_name}</Link>
+            ) : (
+              <span>{c.document_name}</span>
+            )}
+            {c.page_no != null ? (
+              <span style={{ marginInlineStart: 8, color: '#999' }}>第 {c.page_no} 页</span>
+            ) : null}
+          </span>
+        ),
+        children: (
+          <Paragraph
+            style={{ whiteSpace: 'pre-wrap', marginBottom: 0, color: '#555' }}
+            ellipsis={{ rows: 6, expandable: true, symbol: '展开' }}
+          >
+            {c.quote}
+          </Paragraph>
+        ),
+      }
+    })
 
     return (
       <Collapse
@@ -89,4 +99,20 @@ function anchorId(messageId: string, n: number): string {
  * 保证同一 assistant 消息内 key 唯一且稳定。 */
 function panelKey(c: CitationRead): string {
   return c.id || `ord-${c.ordinal}`
+}
+
+// ==========================================
+// 修改点 3：新增文件末尾的工具函数
+// ==========================================
+
+type SourceTagMeta = { color: string; label: string }
+
+function formatSourceTag(sources?: string[]): SourceTagMeta | null {
+  if (!sources || sources.length === 0) return null
+  const hasVector = sources.includes('vector')
+  const hasKeyword = sources.includes('keyword')
+  if (hasVector && hasKeyword) return { color: 'purple', label: '混合' }
+  if (hasVector) return { color: 'blue', label: '向量' }
+  if (hasKeyword) return { color: 'orange', label: '关键词' }
+  return null
 }
