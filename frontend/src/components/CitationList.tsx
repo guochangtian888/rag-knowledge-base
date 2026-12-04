@@ -43,18 +43,25 @@ export const CitationList = forwardRef<CitationListHandle, CitationListProps>(
 
     if (citations.length === 0) return null
 
-    // 修改点 1：将 map 内的直接返回对象，改成了包含业务逻辑的代码块
     const items = citations.map((c) => {
       const sourceTag = formatSourceTag(c.retrieval_meta?.sources)
+      const rerankScore = c.retrieval_meta?.rerank_score // 新增：提取 rerank 分数
+
       return {
         key: panelKey(c),
         label: (
           <span id={anchorId(messageId, c.ordinal)}>
             <Tag color="blue" style={{ marginInlineEnd: 8 }}>{`[${c.ordinal}]`}</Tag>
-            {/* 修改点 2：新增 SourceTag 渲染 */}
+            {/* 新增 SourceTag 渲染 */}
             {sourceTag ? (
               <Tag color={sourceTag.color} style={{ marginInlineEnd: 8 }}>
                 {sourceTag.label}
+              </Tag>
+            ) : null}
+            {/* 新增：渲染金色 rerank 分数 Tag */}
+            {rerankScore != null ? (
+              <Tag color="gold" style={{ marginInlineEnd: 8 }}>
+                {`rerank ${rerankScore.toFixed(2)}`}
               </Tag>
             ) : null}
             {c.document_id ? (
@@ -102,7 +109,7 @@ function panelKey(c: CitationRead): string {
 }
 
 // ==========================================
-// 修改点 3：新增文件末尾的工具函数
+// 新增文件末尾的工具函数
 // ==========================================
 
 type SourceTagMeta = { color: string; label: string }

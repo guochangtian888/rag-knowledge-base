@@ -3,18 +3,36 @@ from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import settings
 from app.core.exceptions import NotFoundException
 from app.core.logger import get_logger
 from app.db.models import Conversation, Message, AnswerCitation
 from app.db.repositories.citation_repo import AnswerCitationRepository
 from app.db.repositories.conversation_repo import ConversationRepository
 from app.db.session import AsyncSessionLocal
+from app.llm.answer_verifier import VerifierResult, get_answer_verifier
+from app.llm.prompts import REFUSAL_ANSWER
 from app.retrieval.vector_retriever import RetrievedChunk
 from app.workflows.graph import get_rag_graph
 from app.workflows.nodes import load_context, stream_generate
 from app.workflows.rag_state import RAGState
 
 logger = get_logger(__name__)
+
+def _build_verify_payload(
+        result: VerifierResult, *, replacement_answer: str | None
+) -> dict:
+    """verify_result SSE / metadata 共用载荷。
+    replacement_answer 仅在 verified=False 时携带；前端按它整段替换流式出来的答案，
+    与 PRD"verify 失败-》拒答替换" 语义对齐。
+    """
+    payload: dict = {
+        "verified": result.verified,
+        "reason": result.reason or None,
+    }
+    if not result.verified and replacement_answer is not None:
+        payload["replacement_answer"] = replacement_answer
+    return payload
 
 
 def _serialize_citation(chunk: RetrievedChunk, ordinal: int) -> dict:
@@ -62,6 +80,9 @@ def _build_retrieval_meta(chunk: RetrievedChunk) -> dict:
         "rrf_score": (
             round(chunk.rrf_score, 6) if chunk.rrf_score is not None else None
         ),
+        "rerank_score": (
+            round(chunk.rerank_score, 4) if chunk.rerank_score is not None else None
+        )
     }
 
 
@@ -104,32 +125,66 @@ class ChatService:
         return conversation, messages
 
     async def _persist_user_message(self, state: RAGState, session: AsyncSession) -> None:
-        """ 流式开始前先把user消息落库并commit
+        """ 流式开始前先把user消息落库并commit,首次提问时顺手把会话标题改成问题前30字。
         必须在load_context之后调用：load_context读到的“历史消息”不应该包含本轮提问。
+        标题更新必须放在同一个事务里，避免新建会话后侧栏一直显示 【新对话】。
         """
         repo = ConversationRepository(session)
+        if await repo.count_messages(state["conversation_id"]) == 0:
+            await repo.update_title_if_default(
+                state["conversation_id"],
+                state["question"],
+            )
         user_msg = ConversationRepository.make_user_message(
             state["conversation_id"], content=state["question"],
         )
+        logger.info("最终的=========user_msg: %s", user_msg)
+
         await repo.add_message([user_msg])
         await self.session.commit()
         state["user_message_id"] = user_msg.id
 
-    async def _persist_assistant_message(self, state: RAGState, session: AsyncSession) -> None:
+    async def list_conversations(
+            self, page: int,page_size: int
+    ) -> tuple[list[tuple[Conversation,int]],int]:
+        repo = ConversationRepository(self.session)
+        return await repo.list_page(page=page, page_size=page_size)
+
+    async def delete_conversation(self, conversation_id: UUID) -> None:
+        repo = ConversationRepository(self.session)
+        deleted = await repo.delete(conversation_id)
+        if not deleted:
+            raise NotFoundException("会话不存在")
+        await self.session.commit()
+
+
+    async def _persist_assistant_message(
+            self,
+            state: RAGState,
+            session: AsyncSession,
+            *,
+            verify_result: VerifierResult | None,
+    ) -> None:
         """ 流式生成结束后落库assistant消息及其引用，单事务保证两者原子性。"""
         conv_repo = ConversationRepository(session)
         cita_repo = AnswerCitationRepository(session)
+
+        extra_metadata: dict = {
+            "refused": bool(state.get("refused")),
+            "query_route": _build_query_route_payload(state),
+            "agent_steps": _serialize_agent_steps(state),
+        }
+        if verify_result is not None:
+            extra_metadata["verify_result"] = _build_verify_payload(
+                verify_result, replacement_answer=None
+            )
 
         assistant_msg = ConversationRepository.make_assistant_message(
             state["conversation_id"],
             content=state["answer"],
 
             # 把query路由结果持久化到metadata字段，刷新历史时前端调试面板还能继续展示
-            extra_metadata={
-                "refused": bool(state.get("refused")),
-                "query_route": _build_query_route_payload(state),
-                "agent_steps": _serialize_agent_steps(state),
-            }
+            extra_metadata=extra_metadata,
         )
         await conv_repo.add_message([assistant_msg])
 
@@ -178,6 +233,8 @@ class ChatService:
                 final_state = await get_rag_graph().ainvoke(state)
                 state.update(final_state) # type: ignore[arg-type]
 
+                logger.info("入库的用户消息: %s", state["question"])
+
                 # 3. user 消息落库
                 await self._persist_user_message(state, session)
 
@@ -197,8 +254,6 @@ class ChatService:
                     "data": {"steps": _serialize_agent_steps(state)},
                 }
 
-                is_refused = state.get("refused", False)
-
                 # 拒答路径下不下发 citations，retrieved_chunks 可能还残留 agent 循环
                 # 中途某一轮的候选（被 observe_context 判为不足），但语义上既然已经拒答
                 # 前端就不该展示这些参考资料
@@ -217,26 +272,48 @@ class ChatService:
                     "data": {"citations": citations_payload},
                 }
 
-                # 4. 生成逻辑
-                if is_refused:
-                    logger.info("[Step 4] 触发拒答逻辑，返回预设文案")
+                # 4. 生成: 拒答直接走拒答文案，否则逐个 token 流式
+                verify_result: VerifierResult | None = None
+                if state.get("refused"):
                     yield {
                         "event": "token",
                         "data": {"delta": state["answer"]},
                     }
                 else:
-                    logger.info("[Step 4] 开始调用 LLM 进行流式生成...")
                     answer_parts: list[str] = []
                     async for delta in stream_generate(state):
                         answer_parts.append(delta)
                         yield {"event": "token", "data": {"delta": delta}}
 
                     state["answer"] = "".join(answer_parts)
-                    # 重点观察：大模型最终生成的完整文本
-                    logger.info(f"[Step 4] LLM 生成完毕，完整回答: {state['answer'][:100]}...")
 
-                # 5. assistant 消息+ citations 同事务落库
-                await self._persist_assistant_message(state, session)
+                    # 5. 答案校验，verify只有在非拒答路径下执行，因为拒答路径已经有了 REFUSAL_ANSWER，
+                    # 再拿这条文案去 verify 已经没有意义，verify 失败替换拒答文案
+                    if settings.verify_answer_enabled:
+                        verify_result = await get_answer_verifier().verify(
+                            question=state["query"],
+                            answer=state["answer"],
+                            chunks=list(state.get("retrieved_chunks", [])),
+                        )
+                        replacement = (
+                            REFUSAL_ANSWER if not verify_result.verified else None
+                        )
+
+                        if not verify_result.verified:
+                            # 严格按 PRD: 替换成统一拒答文案 + 标 refused,
+                            # 前端按 replacement 覆盖正文 + 清空引用
+                            state["answer"] = REFUSAL_ANSWER
+                            state["refused"] = True
+                        yield {
+                            "event": "verify_result",
+                            "data": _build_verify_payload(
+                                verify_result, # type: Ignore[type-arg]
+                                replacement_answer=replacement,
+                            )
+                        }
+
+                # 6. assistant 消息+ citations 同事务落库(保证两者原子性)
+                await self._persist_assistant_message(state, session,verify_result=verify_result)
                 logger.info(f"=== [RAG End] 会话 {conversation_id} 处理结束 ===")
 
                 yield {

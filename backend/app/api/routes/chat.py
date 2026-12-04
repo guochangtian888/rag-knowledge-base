@@ -2,18 +2,66 @@ from collections.abc import AsyncIterable
 from uuid import UUID
 
 from fastapi import APIRouter
+from fastapi import Query, Response
 from fastapi.responses import EventSourceResponse
 from fastapi.sse import ServerSentEvent
 
 from app.api.deps import DbSession
 from app.api.schemas.chat import (
-    ChatRequest, ConversationCreate, ConversationDetail, ConversationRead, MessageRead
+    ChatRequest,
+    ConversationCreate,
+    ConversationDetail,
+    ConversationRead,
+    MessageRead,
+    ConversationListItem,
+    ConversationPage,
 )
 from app.services.chat_service import ChatService
 
 router = APIRouter(
     prefix="/conversations",tags=["chat"]
 )
+
+@router.get(
+    "",
+    response_model=ConversationPage,
+    operation_id="listConversations",
+    summary="按更新时间倒序分页列出所有会话",
+)
+async def list_conversations(
+        session: DbSession,
+        page: int = Query(1, ge=1),
+        page_size: int = Query(20, ge=1, le=100),
+) -> ConversationPage:
+    service = ChatService(session)
+    items, total = await service.list_conversations(page=page, page_size=page_size)
+    return ConversationPage(
+        items=[
+            ConversationListItem(
+                id=conv.id,
+                title=conv.title,
+                updated_at=conv.updated_at,
+                message_count=count,
+            )
+            for conv, count in items
+        ],
+        total=total,
+        page=page,
+        page_size=page_size,
+    )
+
+@router.delete(
+    "/{conversation_id}",
+    status_code=204,
+    operation_id="deleteConversation",
+)
+async def delete_conversation(
+        conversation_id: UUID,
+        session: DbSession
+) -> Response:
+    service = ChatService(session)
+    await service.delete_conversation(conversation_id)
+    return Response(status_code=204)
 
 @router.post(
     "/",

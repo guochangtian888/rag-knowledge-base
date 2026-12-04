@@ -1,32 +1,44 @@
-import {useEffect, useMemo, useRef, useState} from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import {
     Alert,
     Avatar,
     Button,
     Empty,
     Input,
+    Layout,
     Space,
     Spin,
+    Tag,
     Typography,
     message as antdMessage,
 } from 'antd'
-import {PlusOutlined, RobotOutlined, SendOutlined, UserOutlined} from '@ant-design/icons'
-import {useMutation, useQuery, useQueryClient} from '@tanstack/react-query'
+import { PlusOutlined, RobotOutlined, SendOutlined, UserOutlined } from '@ant-design/icons'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
-import {createConversation, getConversation} from '@/client/sdk.gen'
-import type {AgentStep, CitationRead, MessageRead, QueryRouteRead} from '@/client/types.gen'
-import {streamChat, type ChatStreamEvent} from '@/api/chatStream'
-import {gfmComponents} from '@/components/markdownComponents'
-import {AgentStepsPanel} from '@/components/AgentStepsPanel'
-import {CitationList, type CitationListHandle} from '@/components/CitationList'
-import {QueryRoutePanel} from "@/components/QueryRoutePanel";
-import {formatApiError} from '@/utils/errors'
+import { createConversation, getConversation } from '@/client/sdk.gen'
+import type {
+    AgentStep,
+    CitationRead,
+    MessageRead,
+    QueryRouteRead,
+    VerifyResultRead,
+} from '@/client/types.gen'
+import { streamChat, type ChatStreamEvent } from '@/api/chatStream'
+import { conversationsQueryKey } from '@/api/queryKeys'
+import { gfmComponents } from '@/components/markdownComponents'
+import { AgentStepsPanel } from '@/components/AgentStepsPanel'
+import { CitationList, type CitationListHandle } from '@/components/CitationList'
+import { ConversationSidebar } from '@/components/ConversationSidebar'
+import { QueryRoutePanel } from '@/components/QueryRoutePanel'
+import { formatApiError } from '@/utils/errors'
 
-const {Title, Paragraph, Text} = Typography
-const {TextArea} = Input
+const { Title, Paragraph, Text } = Typography
+const { TextArea } = Input
+const { Sider, Content } = Layout
 
 const STORAGE_KEY = 'rag.chat.conversation_id'
+const REFUSAL_ANSWER = '抱歉，知识库中没有找到与该问题相关的可靠依据。'
 
 type AssistantStatus = 'streaming' | 'done' | 'error'
 
@@ -37,6 +49,8 @@ interface UiMessage {
     citations: CitationRead[]
     queryRoute?: QueryRouteRead | null
     agentSteps?: AgentStep[] | null
+    verifyResult?: VerifyResultRead | null
+    refused?: boolean
     status?: AssistantStatus
     error?: string | null
 }
@@ -49,6 +63,8 @@ function fromServerMessage(m: MessageRead): UiMessage {
         citations: m.citations ?? [],
         queryRoute: m.query_route ?? null,
         agentSteps: m.agent_steps ?? null,
+        verifyResult: m.verify_result ?? null,
+        refused: m.role === 'assistant' && m.content === REFUSAL_ANSWER,
         status: 'done',
     }
 }
@@ -59,23 +75,24 @@ export function ChatPage() {
         () => localStorage.getItem(STORAGE_KEY),
     )
     const [draft, setDraft] = useState('')
-    // 流式过程中的临时消息（只放在前端 state，结束后由历史接口回填正式 id）
     const [pendingMessages, setPendingMessages] = useState<UiMessage[]>([])
     const [isStreaming, setIsStreaming] = useState(false)
     const abortRef = useRef<AbortController | null>(null)
     const scrollRef = useRef<HTMLDivElement>(null)
 
-    // 创建会话：第一次进入页面 / 点“新建对话”时调用
+    // 创建会话
     const createMutation = useMutation({
         mutationFn: async () => {
-            const res = await createConversation({body: {title: '新对话'}})
+            const res = await createConversation({ body: { title: '新对话' } })
             return res.data!
         },
-        onSuccess: (conversation) => {
+        onSuccess: async (conversation) => {
             localStorage.setItem(STORAGE_KEY, conversation.id)
             setConversationId(conversation.id)
             setPendingMessages([])
-            queryClient.removeQueries({queryKey: ['conversation']})
+            // 失效旧的历史缓存 + 刷新侧栏列表
+            queryClient.removeQueries({ queryKey: ['conversation'] })
+            await queryClient.invalidateQueries({ queryKey: conversationsQueryKey })
         },
     })
 
@@ -91,13 +108,13 @@ export function ChatPage() {
     const historyQuery = useQuery({
         queryKey: ['conversation', conversationId],
         queryFn: async () => {
-            const res = await getConversation({path: {conversation_id: conversationId!}})
+            const res = await getConversation({ path: { conversation_id: conversationId! } })
             return res.data!
         },
         enabled: Boolean(conversationId),
     })
 
-    // 历史消息变化 / 新对话切换 → 清空 pending（已并入历史）
+    // 历史消息变化 / 新对话切换 → 清空 pending
     useEffect(() => {
         if (historyQuery.data) {
             setPendingMessages([])
@@ -111,19 +128,41 @@ export function ChatPage() {
 
     // 自动滚到底部
     useEffect(() => {
-        scrollRef.current?.scrollTo({top: scrollRef.current.scrollHeight, behavior: 'smooth'})
+        scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight, behavior: 'smooth' })
     }, [allMessages])
 
-    // 组件卸载或新建对话时取消进行中的请求
+    // 组件卸载时取消进行中的请求
     useEffect(() => {
         return () => {
             abortRef.current?.abort()
         }
     }, [])
 
+    // 侧栏回调：新建会话
     const handleNewConversation = () => {
         abortRef.current?.abort()
         createMutation.mutate()
+    }
+
+    // 侧栏回调：切换会话
+    const handleSelectConversation = (id: string) => {
+        if (id === conversationId) return
+        abortRef.current?.abort()
+        setPendingMessages([])
+        setIsStreaming(false)
+        localStorage.setItem(STORAGE_KEY, id)
+        setConversationId(id)
+    }
+
+    // 侧栏回调：删除当前会话
+    const handleConversationDeleted = (deletedId: string) => {
+        if (deletedId !== conversationId) return
+        abortRef.current?.abort()
+        setPendingMessages([])
+        setIsStreaming(false)
+        localStorage.removeItem(STORAGE_KEY)
+        setConversationId(null)
+        queryClient.removeQueries({ queryKey: ['conversation', deletedId] })
     }
 
     const updateAssistant = (updater: (prev: UiMessage) => UiMessage) => {
@@ -172,29 +211,55 @@ export function ChatPage() {
                     switch (event.type) {
                         case 'start':
                             break
-                        case "query_route":
-                            updateAssistant((prev) => ({...prev, queryRoute: event.queryRoute}))
+                        case 'query_route':
+                            updateAssistant((prev) => ({ ...prev, queryRoute: event.queryRoute }))
                             break
                         case 'agent_steps':
-                            updateAssistant((prev) => ({...prev, agentSteps: event.steps}))
+                            updateAssistant((prev) => ({ ...prev, agentSteps: event.steps }))
                             break
                         case 'citations':
-                            updateAssistant((prev) => ({...prev, citations: event.citations}))
+                            updateAssistant((prev) => ({ ...prev, citations: event.citations }))
                             break
                         case 'token':
-                            updateAssistant((prev) => ({...prev, content: prev.content + event.delta}))
+                            updateAssistant((prev) => ({ ...prev, content: prev.content + event.delta }))
+                            break
+                        case 'verify_result':
+                            updateAssistant((prev) => {
+                                const verifyResult: VerifyResultRead = {
+                                    verified: event.verified,
+                                    reason: event.reason,
+                                }
+                                if (!event.verified && event.replacementAnswer) {
+                                    // 严格按 PRD：verify 失败时整段替换 + 清空引用 + 标 refused
+                                    return {
+                                        ...prev,
+                                        content: event.replacementAnswer,
+                                        citations: [],
+                                        refused: true,
+                                        verifyResult,
+                                    }
+                                }
+                                return { ...prev, verifyResult }
+                            })
                             break
                         case 'end':
-                            updateAssistant((prev) => ({...prev, status: 'done'}))
+                            updateAssistant((prev) => ({
+                                ...prev,
+                                status: 'done',
+                                refused: prev.refused || event.refused,
+                            }))
                             break
                         case 'error':
-                            updateAssistant((prev) => ({...prev, status: 'error', error: event.message}))
+                            updateAssistant((prev) => ({ ...prev, status: 'error', error: event.message }))
                             break
                     }
                 },
             })
-            // 流正常结束 → 用后端历史替换前端 pending
-            await queryClient.invalidateQueries({queryKey: ['conversation', conversationId]})
+            // 流式结束后刷新一下侧栏和当前会话历史
+            await Promise.all([
+                queryClient.invalidateQueries({ queryKey: ['conversation', conversationId] }),
+                queryClient.invalidateQueries({ queryKey: conversationsQueryKey }),
+            ])
         } catch (err) {
             const fallback = err instanceof Response ? await formatApiError(err) : (err as Error).message
             updateAssistant((prev) => ({
@@ -210,7 +275,6 @@ export function ChatPage() {
     }
 
     const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
-        // Shift+Enter 换行；Enter 发送
         if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
             e.preventDefault()
             handleSend()
@@ -218,67 +282,72 @@ export function ChatPage() {
     }
 
     return (
-        <div style={{display: 'flex', flexDirection: 'column', height: 'calc(100vh - 160px)'}}>
-            <Space style={{marginBottom: 12, justifyContent: 'space-between', display: 'flex'}}>
-                <div>
-                    <Title level={3} style={{marginBottom: 0}}>知识库问答</Title>
-                    <Paragraph type="secondary" style={{marginBottom: 0}}>
-                        基于已上传文档进行检索增强问答，引用来源可点击跳转原文档。
-                    </Paragraph>
-                </div>
-                <Button icon={<PlusOutlined/>} onClick={handleNewConversation} disabled={isStreaming}>
-                    新建对话
-                </Button>
-            </Space>
-            <div
-                ref={scrollRef}
-                style={{
-                    flex: 1,
-                    overflowY: 'auto',
-                    background: '#fff',
-                    padding: 24,
-                    borderRadius: 8,
-                    border: '1px solid #f0f0f0',
-                }}
+        <Layout
+            style={{
+                height: 'calc(100vh - 112px)',
+                background: '#fff',
+                borderRadius: 8,
+                overflow: 'hidden',
+                border: '1px solid #f0f0f0',
+            }}
+        >
+            <Sider
+                width={260}
+                theme="light"
+                style={{ borderRight: '1px solid #f0f0f0', background: '#fafafa' }}
             >
-                {historyQuery.isLoading ? (
-                    <Spin/>
-                ) : allMessages.length === 0 ? (
-                    <Empty description="还没有问题，在下方输入开始提问"/>
-                ) : (
-                    allMessages.map((msg) => <MessageBubble key={msg.id} message={msg}/>)
-                )}
-            </div>
-            <div style={{marginTop: 12, display: 'flex', gap: 8}}>
-                <TextArea
-                    value={draft}
-                    onChange={(e) => setDraft(e.target.value)}
-                    onKeyDown={handleKeyDown}
-                    placeholder="输入你的问题，按 Enter 发送，Shift+Enter 换行"
-                    autoSize={{minRows: 2, maxRows: 6}}
-                    disabled={!conversationId || isStreaming}
+                <ConversationSidebar
+                    currentId={conversationId}
+                    onSelect={handleSelectConversation}
+                    onDeleted={handleConversationDeleted}
+                    onCreateNew={handleNewConversation}
+                    isCreating={createMutation.isPending}
                 />
-                <Button
-                    type="primary"
-                    icon={<SendOutlined/>}
-                    onClick={handleSend}
-                    loading={isStreaming}
-                    disabled={!conversationId || !draft.trim()}
+            </Sider>
+            <Content style={{ display: 'flex', flexDirection: 'column' }}>
+                <div ref={scrollRef} style={{ flex: 1, overflowY: 'auto', padding: 24 }}>
+                    {historyQuery.isLoading ? (
+                        <Spin />
+                    ) : allMessages.length === 0 ? (
+                        <Empty description="还没有问题，在下方输入开始提问" />
+                    ) : (
+                        allMessages.map((msg) => <MessageBubble key={msg.id} message={msg} />)
+                    )}
+                </div>
+                <div
+                    style={{
+                        padding: 12,
+                        borderTop: '1px solid #f0f0f0',
+                        display: 'flex',
+                        gap: 8,
+                        background: '#fafafa',
+                    }}
                 >
-                    发送
-                </Button>
-            </div>
-        </div>
+                    <TextArea
+                        value={draft}
+                        onChange={(e) => setDraft(e.target.value)}
+                        onKeyDown={handleKeyDown}
+                        placeholder="输入你的问题，按 Enter 发送，Shift+Enter 换行"
+                        autoSize={{ minRows: 2, maxRows: 6 }}
+                        disabled={!conversationId || isStreaming}
+                    />
+                    <Button
+                        type="primary"
+                        icon={<SendOutlined />}
+                        onClick={handleSend}
+                        loading={isStreaming}
+                        disabled={!conversationId || !draft.trim()}
+                    >
+                        发送
+                    </Button>
+                </div>
+            </Content>
+        </Layout>
     )
 }
 
 const CITATION_HASH_PREFIX = '#cite-'
 
-/** 把答案里的引用编号 `[N]` 改写成 markdown hash 链接，交给下方 CitationList 处理点击。
- *
- * 严格只匹配纯 `[N]`（不含反引号、不含尖括号），格式由后端 prompt 强约束。
- * 链接文本用 `[[N]](url)` 这种“成对方括号嵌套”形式 CommonMark 解析最稳定。
- */
 function linkifyCitations(content: string, maxIndex: number, messageId: string): string {
     if (maxIndex <= 0) return content
     return content.replace(/\[(\d+)\]/g, (raw, num: string) => {
@@ -293,7 +362,6 @@ function createMarkdownComponents(onCitationClick: (n: number) => void) {
         a: (props: React.ComponentProps<'a'>) => {
             const href = props.href ?? ''
             if (href.startsWith(CITATION_HASH_PREFIX)) {
-                // 引用编号锚点：拦截默认跳转，转交给 CitationList 展开 + 滚动
                 const n = Number(href.split('-').pop())
                 return (
                     <a
@@ -306,18 +374,47 @@ function createMarkdownComponents(onCitationClick: (n: number) => void) {
                     />
                 )
             }
-            return <a {...props} target="_blank" rel="noreferrer"/>
+            return <a {...props} target="_blank" rel="noreferrer" />
         },
-        // 给 GFM 表格和 inline code 增加基础样式
         ...gfmComponents,
     }
+}
+
+/** assistant 气泡顶部状态条：拒答提示 + 校验结果 Tag/Alert。
+ * 优先级：拒答提示在最上（用户最关心"答案是否可信"），校验结果其次。
+ * 拒答场景下不再单独展示 verify Alert，避免重复警告。
+ */
+function AssistantHeader({ message }: { message: UiMessage }) {
+    if (message.refused) {
+        return (
+            <Alert
+                type="warning"
+                showIcon
+                message="未在知识库中找到可靠依据"
+                description={
+                    message.verifyResult && message.verifyResult.verified === false
+                        ? `答案校验未通过：${message.verifyResult.reason ?? '缺乏引用支撑'}，已替换为提示语`
+                        : undefined
+                }
+                style={{ marginBottom: 8 }}
+            />
+        )
+    }
+    if (message.verifyResult?.verified === true) {
+        return (
+            <div style={{ marginBottom: 8 }}>
+                <Tag color="green">已校验</Tag>
+            </div>
+        )
+    }
+    return null
 }
 
 interface MessageBubbleProps {
     message: UiMessage
 }
 
-function MessageBubble({message}: MessageBubbleProps) {
+function MessageBubble({ message }: MessageBubbleProps) {
     const isUser = message.role === 'user'
     const citationRef = useRef<CitationListHandle>(null)
     const components = useMemo(
@@ -338,8 +435,8 @@ function MessageBubble({message}: MessageBubbleProps) {
             }}
         >
             <Avatar
-                icon={isUser ? <UserOutlined/> : <RobotOutlined/>}
-                style={{background: isUser ? '#1677ff' : '#52c41a', flexShrink: 0}}
+                icon={isUser ? <UserOutlined /> : <RobotOutlined />}
+                style={{ background: isUser ? '#1677ff' : '#52c41a', flexShrink: 0 }}
             />
             <div
                 style={{
@@ -350,11 +447,12 @@ function MessageBubble({message}: MessageBubbleProps) {
                 }}
             >
                 {message.error ? (
-                    <Alert type="error" message={message.error} style={{marginBottom: 8}}/>
+                    <Alert type="error" message={message.error} style={{ marginBottom: 8 }} />
                 ) : null}
+                {!isUser ? <AssistantHeader message={message} /> : null}
                 {message.content ? (
                     isUser ? (
-                        <Text style={{whiteSpace: 'pre-wrap'}}>{message.content}</Text>
+                        <Text style={{ whiteSpace: 'pre-wrap' }}>{message.content}</Text>
                     ) : (
                         <ReactMarkdown remarkPlugins={[remarkGfm]} components={components}>
                             {renderedContent}
@@ -362,11 +460,10 @@ function MessageBubble({message}: MessageBubbleProps) {
                     )
                 ) : message.status === 'streaming' ? (
                     <Text type="secondary">
-                        <Spin size="small"/> 正在思考...
+                        <Spin size="small" /> 正在思考...
                     </Text>
                 ) : null}
 
-                {/* 挂载 QueryRoutePanel：在 markdown 内容下方、AgentStepsPanel 上方 */}
                 {!isUser && message.queryRoute ? (
                     <QueryRoutePanel queryRoute={message.queryRoute} />
                 ) : null}
@@ -376,7 +473,7 @@ function MessageBubble({message}: MessageBubbleProps) {
                 ) : null}
 
                 {!isUser && message.citations.length > 0 ? (
-                    <CitationList ref={citationRef} citations={message.citations} messageId={message.id}/>
+                    <CitationList ref={citationRef} citations={message.citations} messageId={message.id} />
                 ) : null}
             </div>
         </div>

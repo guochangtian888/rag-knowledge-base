@@ -10,6 +10,7 @@ dependencies = [
     "cos-python-sdk-v5>=1.9.45",
     "docling>=2.150.1",
     "fastapi>=0.163.0",
+    "httpx>=0.28.1",
     "langchain>=1.5.0",
     "langchain-core>=1.8.2",
     "langchain-openai>=1.8.1",

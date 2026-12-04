@@ -131,6 +131,54 @@ export type ConversationDetail = {
 };
 
 /**
+ * ConversationListItem
+ *
+ * 会话列表元素：侧栏渲染用，比 conversationRead 多带 message_count。
+ */
+export type ConversationListItem = {
+    /**
+     * Id
+     */
+    id: string;
+    /**
+     * Title
+     */
+    title: string;
+    /**
+     * Updated At
+     */
+    updated_at: string;
+    /**
+     * Message Count
+     */
+    message_count: number;
+};
+
+/**
+ * ConversationPage
+ *
+ * 会话列表分页响应。统一 page/page_size 风格。与文档列表一致。
+ */
+export type ConversationPage = {
+    /**
+     * Items
+     */
+    items: Array<ConversationListItem>;
+    /**
+     * Total
+     */
+    total: number;
+    /**
+     * Page
+     */
+    page: number;
+    /**
+     * Page Size
+     */
+    page_size: number;
+};
+
+/**
  * ConversationRead
  */
 export type ConversationRead = {
@@ -396,6 +444,7 @@ export type MessageRead = {
      * Agent Steps
      */
     agent_steps?: Array<AgentStep> | null;
+    verify_result?: VerifyResultRead | null;
 };
 
 /**
@@ -461,6 +510,10 @@ export type RetrievalMeta = {
      * Rrf Score
      */
     rrf_score?: number | null;
+    /**
+     * Rerank Score
+     */
+    rerank_score?: number | null;
 };
 
 /**
@@ -489,6 +542,24 @@ export type ValidationError = {
     ctx?: {
         [key: string]: unknown;
     };
+};
+
+/**
+ * VerifyResultRead
+ *
+ * answer_verifier 校验结果，落库到 messages.extra_metadata.verify_result.
+ * -verified=true 答案被引用片段支撑： reason 通常为空。
+ * -verified=false 触发拒答替换（service层覆盖 answer/refused），reason写入失败原因。
+ */
+export type VerifyResultRead = {
+    /**
+     * Verified
+     */
+    verified: boolean;
+    /**
+     * Reason
+     */
+    reason?: string | null;
 };
 
 export type HealthAppData = {
@@ -802,30 +873,69 @@ export type GetDocumentChunkResponses = {
 
 export type GetDocumentChunkResponse = GetDocumentChunkResponses[keyof GetDocumentChunkResponses];
 
-export type CreateConversationData = {
-    body: ConversationCreate;
+export type ListConversationsData = {
+    body?: never;
     path?: never;
-    query?: never;
-    url: '/api/conversations/';
+    query?: {
+        /**
+         * Page
+         */
+        page?: number;
+        /**
+         * Page Size
+         */
+        page_size?: number;
+    };
+    url: '/api/conversations';
 };
 
-export type CreateConversationErrors = {
+export type ListConversationsErrors = {
     /**
      * Validation Error
      */
     422: HttpValidationError;
 };
 
-export type CreateConversationError = CreateConversationErrors[keyof CreateConversationErrors];
+export type ListConversationsError = ListConversationsErrors[keyof ListConversationsErrors];
 
-export type CreateConversationResponses = {
+export type ListConversationsResponses = {
     /**
      * Successful Response
      */
-    201: ConversationRead;
+    200: ConversationPage;
 };
 
-export type CreateConversationResponse = CreateConversationResponses[keyof CreateConversationResponses];
+export type ListConversationsResponse = ListConversationsResponses[keyof ListConversationsResponses];
+
+export type DeleteConversationData = {
+    body?: never;
+    path: {
+        /**
+         * Conversation Id
+         */
+        conversation_id: string;
+    };
+    query?: never;
+    url: '/api/conversations/{conversation_id}';
+};
+
+export type DeleteConversationErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type DeleteConversationError = DeleteConversationErrors[keyof DeleteConversationErrors];
+
+export type DeleteConversationResponses = {
+    /**
+     * Successful Response
+     */
+    204: void;
+};
+
+export type DeleteConversationResponse = DeleteConversationResponses[keyof DeleteConversationResponses];
 
 export type GetConversationData = {
     body?: never;
@@ -856,6 +966,31 @@ export type GetConversationResponses = {
 };
 
 export type GetConversationResponse = GetConversationResponses[keyof GetConversationResponses];
+
+export type CreateConversationData = {
+    body: ConversationCreate;
+    path?: never;
+    query?: never;
+    url: '/api/conversations/';
+};
+
+export type CreateConversationErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type CreateConversationError = CreateConversationErrors[keyof CreateConversationErrors];
+
+export type CreateConversationResponses = {
+    /**
+     * Successful Response
+     */
+    201: ConversationRead;
+};
+
+export type CreateConversationResponse = CreateConversationResponses[keyof CreateConversationResponses];
 
 export type StreamChatData = {
     body: ChatRequest;
