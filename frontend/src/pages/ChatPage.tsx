@@ -12,7 +12,7 @@ import {
     Typography,
     message as antdMessage,
 } from 'antd'
-import { PlusOutlined, RobotOutlined, SendOutlined, UserOutlined } from '@ant-design/icons'
+import { PlusOutlined, RobotOutlined, SendOutlined, UserOutlined, SafetyOutlined } from '@ant-design/icons'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
@@ -23,6 +23,7 @@ import type {
     MessageRead,
     QueryRouteRead,
     VerifyResultRead,
+    ConversationListItem,
 } from '@/client/types.gen'
 import { streamChat, type ChatStreamEvent } from '@/api/chatStream'
 import { conversationsQueryKey } from '@/api/queryKeys'
@@ -40,7 +41,7 @@ const { Sider, Content } = Layout
 const STORAGE_KEY = 'rag.chat.conversation_id'
 const REFUSAL_ANSWER = '抱歉，知识库中没有找到与该问题相关的可靠依据。'
 
-type AssistantStatus = 'streaming' | 'done' | 'error'
+type AssistantStatus = 'streaming' | 'verifying' | 'done' | 'error'
 
 interface UiMessage {
     id: string
@@ -56,6 +57,11 @@ interface UiMessage {
 }
 
 function fromServerMessage(m: MessageRead): UiMessage {
+    const isRefused = m.role === 'assistant' && (
+        m.content.includes('知识库中没有找到与该问题相关的可靠依据') ||
+        (m.verify_result && m.verify_result.verified === false)
+    )
+
     return {
         id: m.id,
         role: m.role === 'assistant' ? 'assistant' : 'user',
@@ -64,7 +70,7 @@ function fromServerMessage(m: MessageRead): UiMessage {
         queryRoute: m.query_route ?? null,
         agentSteps: m.agent_steps ?? null,
         verifyResult: m.verify_result ?? null,
-        refused: m.role === 'assistant' && m.content === REFUSAL_ANSWER,
+        refused: isRefused,
         status: 'done',
     }
 }
@@ -90,7 +96,6 @@ export function ChatPage() {
             localStorage.setItem(STORAGE_KEY, conversation.id)
             setConversationId(conversation.id)
             setPendingMessages([])
-            // 失效旧的历史缓存 + 刷新侧栏列表
             queryClient.removeQueries({ queryKey: ['conversation'] })
             await queryClient.invalidateQueries({ queryKey: conversationsQueryKey })
         },
@@ -114,7 +119,6 @@ export function ChatPage() {
         enabled: Boolean(conversationId),
     })
 
-    // 历史消息变化 / 新对话切换 → 清空 pending
     useEffect(() => {
         if (historyQuery.data) {
             setPendingMessages([])
@@ -126,25 +130,21 @@ export function ChatPage() {
         return [...history, ...pendingMessages]
     }, [historyQuery.data, pendingMessages])
 
-    // 自动滚到底部
     useEffect(() => {
         scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight, behavior: 'smooth' })
     }, [allMessages])
 
-    // 组件卸载时取消进行中的请求
     useEffect(() => {
         return () => {
             abortRef.current?.abort()
         }
     }, [])
 
-    // 侧栏回调：新建会话
     const handleNewConversation = () => {
         abortRef.current?.abort()
         createMutation.mutate()
     }
 
-    // 侧栏回调：切换会话
     const handleSelectConversation = (id: string) => {
         if (id === conversationId) return
         abortRef.current?.abort()
@@ -154,15 +154,24 @@ export function ChatPage() {
         setConversationId(id)
     }
 
-    // 侧栏回调：删除当前会话
     const handleConversationDeleted = (deletedId: string) => {
         if (deletedId !== conversationId) return
         abortRef.current?.abort()
         setPendingMessages([])
         setIsStreaming(false)
-        localStorage.removeItem(STORAGE_KEY)
-        setConversationId(null)
         queryClient.removeQueries({ queryKey: ['conversation', deletedId] })
+
+        const cachedData = queryClient.getQueryData<{ items: ConversationListItem[] }>(conversationsQueryKey)
+        const remainingItems = cachedData?.items?.filter(item => item.id !== deletedId) || []
+
+        if (remainingItems.length > 0) {
+            const nextId = remainingItems[0].id
+            localStorage.setItem(STORAGE_KEY, nextId)
+            setConversationId(nextId)
+        } else {
+            localStorage.removeItem(STORAGE_KEY)
+            setConversationId(null)
+        }
     }
 
     const updateAssistant = (updater: (prev: UiMessage) => UiMessage) => {
@@ -221,22 +230,30 @@ export function ChatPage() {
                             updateAssistant((prev) => ({ ...prev, citations: event.citations }))
                             break
                         case 'token':
-                            updateAssistant((prev) => ({ ...prev, content: prev.content + event.delta }))
+                            updateAssistant((prev) => ({
+                                ...prev,
+                                content: prev.content + event.delta,
+                                // 只要有新 token 进来，说明还在生成，状态置为 streaming
+                                status: 'streaming'
+                            }))
                             break
                         case 'verify_result':
                             updateAssistant((prev) => {
+                                // 🌟 关键优化 1：当收到校验结果时，如果内容已经有文字了，说明用户看过了。
+                                // 我们直接替换为拒答内容，并打上标记
                                 const verifyResult: VerifyResultRead = {
                                     verified: event.verified,
                                     reason: event.reason,
                                 }
-                                if (!event.verified && event.replacementAnswer) {
-                                    // 严格按 PRD：verify 失败时整段替换 + 清空引用 + 标 refused
+
+                                if (!event.verified) {
                                     return {
                                         ...prev,
-                                        content: event.replacementAnswer,
+                                        content: event.replacementAnswer || REFUSAL_ANSWER,
                                         citations: [],
                                         refused: true,
                                         verifyResult,
+                                        status: 'done', // 校验失败，结束状态
                                     }
                                 }
                                 return { ...prev, verifyResult }
@@ -255,7 +272,6 @@ export function ChatPage() {
                     }
                 },
             })
-            // 流式结束后刷新一下侧栏和当前会话历史
             await Promise.all([
                 queryClient.invalidateQueries({ queryKey: ['conversation', conversationId] }),
                 queryClient.invalidateQueries({ queryKey: conversationsQueryKey }),
@@ -380,12 +396,10 @@ function createMarkdownComponents(onCitationClick: (n: number) => void) {
     }
 }
 
-/** assistant 气泡顶部状态条：拒答提示 + 校验结果 Tag/Alert。
- * 优先级：拒答提示在最上（用户最关心"答案是否可信"），校验结果其次。
- * 拒答场景下不再单独展示 verify Alert，避免重复警告。
- */
 function AssistantHeader({ message }: { message: UiMessage }) {
-    if (message.refused) {
+    const isRefused = message.refused || (message.verifyResult && message.verifyResult.verified === false)
+
+    if (isRefused) {
         return (
             <Alert
                 type="warning"
@@ -403,7 +417,7 @@ function AssistantHeader({ message }: { message: UiMessage }) {
     if (message.verifyResult?.verified === true) {
         return (
             <div style={{ marginBottom: 8 }}>
-                <Tag color="green">已校验</Tag>
+                <Tag color="green">已通过事实校验</Tag>
             </div>
         )
     }
@@ -425,6 +439,12 @@ function MessageBubble({ message }: MessageBubbleProps) {
         () => linkifyCitations(message.content, message.citations.length, message.id),
         [message.content, message.citations.length, message.id],
     )
+
+    // 是否是正在流式生成中（还没收到 verify_result）
+    const isStreamingState = message.status === 'streaming';
+    // 是否是被拦截的幻觉答案
+    const isHallucinationBlocked = message.refused;
+
     return (
         <div
             style={{
@@ -444,12 +464,18 @@ function MessageBubble({ message }: MessageBubbleProps) {
                     background: isUser ? '#e6f4ff' : '#f6f6f6',
                     padding: '12px 16px',
                     borderRadius: 8,
+                    // 🌟 关键优化 2：如果是正在生成，文字稍微带点透明度，暗示结果未定
+                    opacity: isStreamingState ? 0.85 : 1,
+                    transition: 'opacity 0.3s ease'
                 }}
             >
                 {message.error ? (
                     <Alert type="error" message={message.error} style={{ marginBottom: 8 }} />
                 ) : null}
+
                 {!isUser ? <AssistantHeader message={message} /> : null}
+
+                {/* 🌟 关键优化 3：处理生成/校验/拦截的渲染逻辑 */}
                 {message.content ? (
                     isUser ? (
                         <Text style={{ whiteSpace: 'pre-wrap' }}>{message.content}</Text>
@@ -458,11 +484,18 @@ function MessageBubble({ message }: MessageBubbleProps) {
                             {renderedContent}
                         </ReactMarkdown>
                     )
-                ) : message.status === 'streaming' ? (
+                ) : isStreamingState ? (
                     <Text type="secondary">
-                        <Spin size="small" /> 正在思考...
+                        <Spin size="small" /> 正在思考并检索...
                     </Text>
                 ) : null}
+
+                {/* 🌟 关键优化 4：在流式生成时，展示一个灰色的小提示，给用户打预防针 */}
+                {!isUser && isStreamingState && message.content && (
+                    <div style={{ marginTop: 12, fontSize: 12, color: '#999', display: 'flex', alignItems: 'center', gap: 4 }}>
+                        <SafetyOutlined spin /> 答案生成中，稍后将进行事实校验...
+                    </div>
+                )}
 
                 {!isUser && message.queryRoute ? (
                     <QueryRoutePanel queryRoute={message.queryRoute} />
@@ -472,7 +505,8 @@ function MessageBubble({ message }: MessageBubbleProps) {
                     <AgentStepsPanel steps={message.agentSteps} />
                 ) : null}
 
-                {!isUser && message.citations.length > 0 ? (
+                {/* 如果是被拦截的，就不显示引用 */}
+                {!isUser && !isHallucinationBlocked && message.citations.length > 0 ? (
                     <CitationList ref={citationRef} citations={message.citations} messageId={message.id} />
                 ) : null}
             </div>

@@ -138,10 +138,9 @@ class ChatService:
         user_msg = ConversationRepository.make_user_message(
             state["conversation_id"], content=state["question"],
         )
-        logger.info("最终的=========user_msg: %s", user_msg)
 
         await repo.add_message([user_msg])
-        await self.session.commit()
+        await session.commit()
         state["user_message_id"] = user_msg.id
 
     async def list_conversations(
@@ -205,7 +204,7 @@ class ChatService:
                 )
             ]
             await cita_repo.bulk_add(citations)
-        await self.session.commit()
+        await session.commit()
         state["assistant_message_id"] = assistant_msg.id
 
     async def stream_answer(
@@ -232,8 +231,6 @@ class ChatService:
                 # 2. 跑 RAG 子图：normalize_query -> route_query -> 检索决策循环
                 final_state = await get_rag_graph().ainvoke(state)
                 state.update(final_state) # type: ignore[arg-type]
-
-                logger.info("入库的用户消息: %s", state["question"])
 
                 # 3. user 消息落库
                 await self._persist_user_message(state, session)

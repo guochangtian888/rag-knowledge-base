@@ -120,7 +120,7 @@ class CitationRead(BaseModel):
             document_name=citation.document_name,
             page_no=citation.page_no,
             quote=citation.quote,
-            retrieval_meta=_parse_retrieval_meta(citation.extra_metadata),
+            retrieval_meta=_parse_retrieval_meta(citation.retrieval_meta),
         )
 
 
