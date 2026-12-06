@@ -12,14 +12,13 @@
 import asyncio
 from uuid import UUID
 
-from langchain_core.tools import retriever
+from langsmith import traceable
 
 from app.core.config import settings
 from app.core.logger import get_logger
 from app.db.session import AsyncSessionLocal
-from app.retrieval import vector_retriever
-from app.retrieval.vector_retriever import RetrievedChunk, VectorRetriever
 from app.retrieval.keyword_retriever import KeywordRetriever
+from app.retrieval.vector_retriever import RetrievedChunk, VectorRetriever
 
 logger = get_logger(__name__)
 
@@ -129,7 +128,7 @@ class HybridRetriever:
     把底层asyncpg连接搞成InFailedSQLTransactionError,污染调用方事务
     - 检索过程纯只读，与调用方的写事务天然解耦（落库user/assistant消息）
     """
-
+    @traceable(name="HybridRetriever.search",run_type="retriever")
     async def search(
             self,
             query: str,

@@ -32,6 +32,7 @@ import { AgentStepsPanel } from '@/components/AgentStepsPanel'
 import { CitationList, type CitationListHandle } from '@/components/CitationList'
 import { ConversationSidebar } from '@/components/ConversationSidebar'
 import { QueryRoutePanel } from '@/components/QueryRoutePanel'
+import { TraceIdPanel } from '@/components/TraceIdPanel'
 import { formatApiError } from '@/utils/errors'
 
 const { Title, Paragraph, Text } = Typography
@@ -51,6 +52,8 @@ interface UiMessage {
     queryRoute?: QueryRouteRead | null
     agentSteps?: AgentStep[] | null
     verifyResult?: VerifyResultRead | null
+    traceId?: string | null
+    traceUrl?: string | null
     refused?: boolean
     status?: AssistantStatus
     error?: string | null
@@ -70,6 +73,8 @@ function fromServerMessage(m: MessageRead): UiMessage {
         queryRoute: m.query_route ?? null,
         agentSteps: m.agent_steps ?? null,
         verifyResult: m.verify_result ?? null,
+        traceId: (m as any).trace_id ?? null,
+        traceUrl: (m as any).trace_url ?? null,
         refused: isRefused,
         status: 'done',
     }
@@ -219,6 +224,12 @@ export function ChatPage() {
                 onEvent: (event: ChatStreamEvent) => {
                     switch (event.type) {
                         case 'start':
+                            // 记录 traceId 和 traceUrl
+                            updateAssistant((prev) => ({
+                                ...prev,
+                                traceId: event.traceId,
+                                traceUrl: event.traceUrl,
+                            }))
                             break
                         case 'query_route':
                             updateAssistant((prev) => ({ ...prev, queryRoute: event.queryRoute }))
@@ -233,14 +244,11 @@ export function ChatPage() {
                             updateAssistant((prev) => ({
                                 ...prev,
                                 content: prev.content + event.delta,
-                                // 只要有新 token 进来，说明还在生成，状态置为 streaming
                                 status: 'streaming'
                             }))
                             break
                         case 'verify_result':
                             updateAssistant((prev) => {
-                                // 🌟 关键优化 1：当收到校验结果时，如果内容已经有文字了，说明用户看过了。
-                                // 我们直接替换为拒答内容，并打上标记
                                 const verifyResult: VerifyResultRead = {
                                     verified: event.verified,
                                     reason: event.reason,
@@ -253,7 +261,7 @@ export function ChatPage() {
                                         citations: [],
                                         refused: true,
                                         verifyResult,
-                                        status: 'done', // 校验失败，结束状态
+                                        status: 'done',
                                     }
                                 }
                                 return { ...prev, verifyResult }
@@ -440,9 +448,7 @@ function MessageBubble({ message }: MessageBubbleProps) {
         [message.content, message.citations.length, message.id],
     )
 
-    // 是否是正在流式生成中（还没收到 verify_result）
     const isStreamingState = message.status === 'streaming';
-    // 是否是被拦截的幻觉答案
     const isHallucinationBlocked = message.refused;
 
     return (
@@ -464,7 +470,6 @@ function MessageBubble({ message }: MessageBubbleProps) {
                     background: isUser ? '#e6f4ff' : '#f6f6f6',
                     padding: '12px 16px',
                     borderRadius: 8,
-                    // 🌟 关键优化 2：如果是正在生成，文字稍微带点透明度，暗示结果未定
                     opacity: isStreamingState ? 0.85 : 1,
                     transition: 'opacity 0.3s ease'
                 }}
@@ -475,7 +480,6 @@ function MessageBubble({ message }: MessageBubbleProps) {
 
                 {!isUser ? <AssistantHeader message={message} /> : null}
 
-                {/* 🌟 关键优化 3：处理生成/校验/拦截的渲染逻辑 */}
                 {message.content ? (
                     isUser ? (
                         <Text style={{ whiteSpace: 'pre-wrap' }}>{message.content}</Text>
@@ -490,12 +494,16 @@ function MessageBubble({ message }: MessageBubbleProps) {
                     </Text>
                 ) : null}
 
-                {/* 🌟 关键优化 4：在流式生成时，展示一个灰色的小提示，给用户打预防针 */}
                 {!isUser && isStreamingState && message.content && (
                     <div style={{ marginTop: 12, fontSize: 12, color: '#999', display: 'flex', alignItems: 'center', gap: 4 }}>
                         <SafetyOutlined spin /> 答案生成中，稍后将进行事实校验...
                     </div>
                 )}
+
+                {/* 渲染 TraceIdPanel，放在 QueryRoutePanel 之前 */}
+                {!isUser && message.traceId ? (
+                    <TraceIdPanel traceId={message.traceId} traceUrl={message.traceUrl} />
+                ) : null}
 
                 {!isUser && message.queryRoute ? (
                     <QueryRoutePanel queryRoute={message.queryRoute} />
@@ -505,7 +513,6 @@ function MessageBubble({ message }: MessageBubbleProps) {
                     <AgentStepsPanel steps={message.agentSteps} />
                 ) : null}
 
-                {/* 如果是被拦截的，就不显示引用 */}
                 {!isUser && !isHallucinationBlocked && message.citations.length > 0 ? (
                     <CitationList ref={citationRef} citations={message.citations} messageId={message.id} />
                 ) : null}

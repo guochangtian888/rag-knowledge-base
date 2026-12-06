@@ -3,6 +3,8 @@ from typing import Literal
 from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field
 
+from app.core.observability import build_trace_url
+
 AgentActionValue = Literal[
     "initial","proceed","rewrite_query","switch_route","refuse"
 ]
@@ -142,8 +144,14 @@ def _parse_agent_steps(metadata: dict | None) -> list[AgentStep] | None:
     return parsed
 
 
-
-
+def _parse_trace_id(metadata: dict | None) -> str | None:
+    """从 messages.extra_metadata 中提取 trace_id。"""
+    if not metadata:
+        return None
+    raw = metadata.get("trace_id")
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    return raw
 
 class MessageRead(BaseModel):
     id: UUID
@@ -156,10 +164,13 @@ class MessageRead(BaseModel):
     # agentic RAG 决策轨迹：user / 旧消息 / 关闭agent_loop 时为 None
     agent_steps: list[AgentStep] | None = None
     verify_result: VerifyResultRead | None = None
+    trace_id: str | None = None
+    trace_url: str | None = None
 
     @classmethod
-    def from_orm(cls, message) -> "MessageRead": # type: ignore[untyped-def]
+    def from_orm(cls, message) -> "MessageRead": # type: ignore[no-untyped-def]
         is_assistant = message.role == "assistant"
+        trace_id = _parse_trace_id(message.extra_metadata) if is_assistant else None
         return cls(
             id=message.id,
             role=message.role,
@@ -178,6 +189,8 @@ class MessageRead(BaseModel):
             verify_result=_pase_verify_result(message.extra_metadata)
             if is_assistant
             else None,
+            trace_id=trace_id,
+            trace_url=build_trace_url(trace_id),
         )
 def _pase_verify_result(metadata: dict | None) -> VerifyResultRead | None:
     """从 messages.extra_metadata 中提取 verify_result 字段。"""

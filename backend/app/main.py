@@ -5,9 +5,12 @@ from app.api.error_handlers import register_error_handlers
 from app.api.routes import chat,health,documents
 from app.core.config import settings
 from app.core.logger import configure_logging,get_logger
+from app.core.observability import configure_observability
+
 
 def create_app() -> FastAPI:
     configure_logging()
+    configure_observability()
     logger = get_logger(__name__)
 
     app = FastAPI(title=settings.app_name)

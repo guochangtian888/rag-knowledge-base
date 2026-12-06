@@ -25,6 +25,7 @@ def get_chat_model() -> BaseChatModel:
         # 避免【N】 编号在不同chunk之间漂移
         temperature=0,
         streaming=True,
+        stream_usage=True,
     )
 
 

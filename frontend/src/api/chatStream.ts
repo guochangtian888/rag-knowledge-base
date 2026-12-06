@@ -3,6 +3,10 @@ import type {AgentStep, CitationRead, QueryRouteRead} from '@/client/types.gen'
 
 export interface ChatStartEvent {
     type: 'start'
+    /** LangSmith trace_id; 未启用观测时为 null */
+    traceId: string | null
+    /** LangSmith UI 跳转 URL；后端按 LANGSMITH_RUN_URL_PREFIX 拼好下发，未配置为 null */
+    traceUrl: string | null
 }
 
 export interface ChatQueryRouteEvent {
@@ -95,7 +99,12 @@ export async function streamChat({
                 const data = msg.data ? JSON.parse(msg.data) : {}
                 switch (msg.event) {
                     case 'message_start':
-                        onEvent({type: 'start'})
+                        // 携带 traceId 和 traceUrl
+                        onEvent({
+                            type: 'start',
+                            traceId: data.trace_id ?? null,
+                            traceUrl: data.trace_url ?? null,
+                        })
                         break
                     case 'query_route':
                         onEvent({type: 'query_route', queryRoute: data as QueryRouteRead})

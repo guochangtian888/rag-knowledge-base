@@ -1,11 +1,13 @@
 from collections.abc import AsyncIterator
 from uuid import UUID
 
+from langsmith import traceable
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
 from app.core.exceptions import NotFoundException
 from app.core.logger import get_logger
+from app.core.observability import get_current_trace_id, build_trace_url
 from app.db.models import Conversation, Message, AnswerCitation
 from app.db.repositories.citation_repo import AnswerCitationRepository
 from app.db.repositories.conversation_repo import ConversationRepository
@@ -172,6 +174,8 @@ class ChatService:
             "refused": bool(state.get("refused")),
             "query_route": _build_query_route_payload(state),
             "agent_steps": _serialize_agent_steps(state),
+            # langsmith trace_id 落库，刷新历史时前端仍可展示 / 跳转
+            "trace_id": state.get("trace_id"),
         }
         if verify_result is not None:
             extra_metadata["verify_result"] = _build_verify_payload(
@@ -207,21 +211,25 @@ class ChatService:
         await session.commit()
         state["assistant_message_id"] = assistant_msg.id
 
+    @traceable(name="ChatService.stream_answer",run_type="chain")
     async def stream_answer(
             self,
             conversation_id: UUID,
             question: str
     ) -> AsyncIterator[dict]:
-        logger.info(f"=== [RAG Start] 会话 {conversation_id} 开始处理问题: {question} ===")
 
         # 校验会话存在用service自带的session：流式跑独立session
         await self.get_conversation(conversation_id)
 
         async with AsyncSessionLocal() as session:
             try:
+                # 取 langsmith trace_id：@traceable 已经为本次 stream_answer 建好 root run
+                # 这里读到的就是整次问答的 trace_id;未启用观测时返回 None
+                trace_id = get_current_trace_id()
                 state: RAGState = {
                     "conversation_id": conversation_id,
                     "question": question,
+                    "trace_id": trace_id,
                 }
 
                 # 1. 加载上下文（仅历史消息，本轮user尚未入库）
@@ -237,7 +245,11 @@ class ChatService:
 
                 yield {
                     "event": "message_start",
-                    "data": {"user_message_id": str(state["user_message_id"])},
+                    "data": {
+                        "user_message_id": str(state["user_message_id"]),
+                        "trace_id": trace_id,
+                        "trace_url": build_trace_url(trace_id),
+                    },
                 }
 
                 # 把query路由结果推给前端调试面板（始终发送，前端按route选择渲染）

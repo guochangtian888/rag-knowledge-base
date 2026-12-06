@@ -90,6 +90,22 @@ class Settings(BaseSettings):
     # 关掉后跳过 verify_answer 调用，方便对比有/无引用支撑校验的效果
     verify_answer_enabled: bool = True
 
+    # ====== LangSmith 可观测性 ======
+    # 关掉后 @traceable / LangChain 自动 trace 全部降级为 no-op,trace_id 返回 None
+    # 开发期不填 LangSmith key 不影响项目正常跑
+    langsmith_tracing: bool = True
+    langsmith_api_key: str = "REMOVED"
+    langsmith_project: str = "rag-knowledge-base"
+    langsmith_endpoint: str = "https://api.smith.langchain.com"
+    # langSmith ui 私有 url 前缀，形如 https://smith.langchain.com/o/{org}/projects/p/{project}
+    # 包含 workspace/org 信息所以是私有的，配置后才下发跳转连接给前端
+    langsmith_run_url_prefix: str = ""
+
+    @property
+    def observability_enabled(self) -> bool:
+        """langSmith 实际生效条i按：开关打开 + key 配置。缺失任一个都视为关闭。"""
+        return bool(self.langsmith_tracing and self.langsmith_api_key)
+
     @property
     def effective_rerank_api_key(self) -> str:
         """ rerank_api_key 留空时回落到 chat_api_key，二者本来就是同一份 DashScope key。"""
