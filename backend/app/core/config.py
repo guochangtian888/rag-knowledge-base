@@ -94,7 +94,7 @@ class Settings(BaseSettings):
     # 关掉后 @traceable / LangChain 自动 trace 全部降级为 no-op,trace_id 返回 None
     # 开发期不填 LangSmith key 不影响项目正常跑
     langsmith_tracing: bool = True
-    langsmith_api_key: str = "REMOVED"
+    langsmith_api_key: str = ""
     langsmith_project: str = "rag-knowledge-base"
     langsmith_endpoint: str = "https://api.smith.langchain.com"
     # langSmith ui 私有 url 前缀，形如 https://smith.langchain.com/o/{org}/projects/p/{project}
