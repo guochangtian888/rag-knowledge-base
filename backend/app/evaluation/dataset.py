@@ -17,7 +17,7 @@ class EvaluationCase:
     """
     case_id: str
     question: str
-    expected_answers: str
+    expected_answer: str
     expected_document_names: list[str]
     expected_keywords: list[str]
     should_refuse: bool
@@ -29,7 +29,7 @@ def _parse_case(data: dict, *, line_no: int, dataset: str) -> EvaluationCase:
         return EvaluationCase(
             case_id=str(data["id"]),
             question=str(data["question"]),
-            expected_answers=str(data.get("expected_answers", "")),
+            expected_answer=str(data.get("expected_answer", "")),
             expected_document_names=list(data.get("expected_document_names") or []),
             expected_keywords=list(data.get("expected_keywords") or []),
             should_refuse=bool(data.get("should_refuse", False)),

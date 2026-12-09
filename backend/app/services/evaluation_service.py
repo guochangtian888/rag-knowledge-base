@@ -45,7 +45,7 @@ async def _run_single_case(run_id: UUID, case) -> None:
             run_id=run_id,
             case_id=case.case_id,
             question=case.question,
-            expected_answer=case.expected_answers,
+            expected_answer=case.expected_answer,
             expected_document_names=case.expected_document_names,
             expected_keywords=case.expected_keywords,
             should_refuse=case.should_refuse,
