@@ -15,7 +15,7 @@ import {
   Tag,
   Typography,
 } from 'antd'
-import { ArrowLeftOutlined } from '@ant-design/icons'
+import { ArrowLeftOutlined, LoadingOutlined } from '@ant-design/icons'
 import type { ColumnsType } from 'antd/es/table'
 import { Link, useParams } from 'react-router-dom'
 import {
@@ -101,8 +101,17 @@ export function EvaluationDetailPage() {
         <h2 style={{ margin: 0 }}>{run?.name ?? '加载中...'}</h2>
         {run && (
           <Text type="secondary">
-            评测集 {run.dataset_name} （{run.dataset_size} 条） · 状态 {run.status}
-            {run.status === 'running' &&
+            评测集 {run.dataset_name} （{run.dataset_size} 条） · 状态{' '}
+            {/* 👇 核心改动：前端接管状态展示 */}
+            {run.status === 'running' && run.progress_completed === run.progress_total ? (
+              <Tag color="warning" icon={<LoadingOutlined />} style={{ marginLeft: 4 }}>
+                指标计算中
+              </Tag>
+            ) : (
+              run.status
+            )}
+
+            {run.status === 'running' && run.progress_completed < run.progress_total &&
               ` · 进度 ${run.progress_completed}/${run.progress_total}`}
           </Text>
         )}
@@ -198,7 +207,6 @@ export function EvaluationDetailPage() {
       />
 
       <ItemDetailDrawer
-        // item 切换时整个 Drawer 重新挂载，编辑态用 lazy init 一次性根据 item 初始化
         key={activeItem?.id ?? 'none'}
         runId={runId ?? ''}
         item={activeItem}

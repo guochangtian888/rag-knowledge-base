@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { App, Button, Form, Input, Modal, Popconfirm, Select, Table, Tag } from 'antd'
-import { DeleteOutlined, PlusOutlined } from '@ant-design/icons'
+import { DeleteOutlined, PlusOutlined, LoadingOutlined } from '@ant-design/icons'
 import type { ColumnsType } from 'antd/es/table'
 import { Link } from 'react-router-dom'
 import {
@@ -47,9 +47,19 @@ export function EvaluationListPage() {
     {
       title: '状态',
       dataIndex: 'status',
-      width: 120,
+      width: 140, // 稍微加宽一点防止挤压
       render: (status: string, r) => {
         const tag = STATUS_TAG[status] ?? { color: 'default', label: status }
+
+        // 👇 核心改动：跑完了所有 case，但状态还是 running，说明在算 RAGAS 指标
+        if (status === 'running' && r.progress_completed === r.progress_total) {
+          return (
+            <Tag color="warning" icon={<LoadingOutlined />}>
+              指标计算中
+            </Tag>
+          )
+        }
+
         if (status === 'running') {
           return (
             <Tag color={tag.color}>
