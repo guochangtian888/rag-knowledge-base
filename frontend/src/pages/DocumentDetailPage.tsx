@@ -6,6 +6,7 @@ import {
   Card,
   Descriptions,
   Empty,
+  Form,
   List,
   Modal,
   Pagination,
@@ -21,12 +22,12 @@ import {
   ArrowLeftOutlined,
   DeleteOutlined,
   DownloadOutlined,
+  EditOutlined,
   EyeOutlined,
   RedoOutlined,
 } from '@ant-design/icons'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import ReactMarkdown from 'react-markdown'
-// 新增引入
 import remarkGfm from 'remark-gfm'
 import { gfmComponents } from '@/components/markdownComponents'
 
@@ -36,12 +37,14 @@ import {
   getDocumentChunk,
   listDocumentChunks,
   retryDocument,
+  updateDocumentPermissionTags,
 } from '@/client/sdk.gen'
 import type {
   DocumentChunkDetail,
   DocumentChunkRead,
   DocumentRead,
 } from '@/client/types.gen'
+import { PermissionTagsField } from '@/components/PermissionTagsField'
 import {
   getStatusColor,
   getStatusLabel,
@@ -54,6 +57,7 @@ import {
   isMarkdownMime,
   isPdfMime,
 } from '@/utils/documentFile'
+import { useAuthStore } from '@/stores/authStore'
 
 const { Title, Text, Paragraph } = Typography
 
@@ -65,36 +69,67 @@ const DELETABLE_STATUSES: ReadonlySet<DocumentRead['status']> = new Set([
   'uploading',
 ])
 
-interface ChunksQueryResult {
-  isLoading: boolean
-  data:
-    | {
-        items: DocumentChunkRead[]
-        total: number
-        stats:
-          | {
-              total: number
-              avg_length: number
-              min_length: number
-              max_length: number
-            }
-          | null
-      }
-    | undefined
+function formatSize(size: number): string {
+  if (size < 1024) return `${size} B`
+  if (size < 1024 * 1024) return `${(size / 1024).toFixed(1)} KB`
+  return `${(size / 1024 / 1024).toFixed(2)} MB`
+}
+
+function MarkdownPreview({ url }: { url: string }) {
+  const [content, setContent] = useState<string | null>(null)
+  const [error, setError] = useState<string | null>(null)
+
+  useEffect(() => {
+    let cancelled = false
+    setContent(null)
+    setError(null)
+
+    // 👇 修复了冲突：直接使用 store 中的 token
+    fetch(url, {
+      headers: useAuthStore.getState().token
+        ? { Authorization: `Bearer ${useAuthStore.getState().token!}` }
+        : undefined,
+    })
+      .then(async (r) => {
+        if (!r.ok) throw new Error(`${r.status} ${r.statusText}`)
+        return r.text()
+      })
+      .then((text) => {
+        if (!cancelled) setContent(text)
+      })
+      .catch((e: Error) => {
+        if (!cancelled) setError(e.message)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [url])
+
+  if (error) return <Alert type="error" message="加载 Markdown 失败" description={error} />
+  if (content === null) return <Skeleton active />
+  return (
+    <div style={{ padding: 16, maxHeight: 600, overflow: 'auto' }}>
+      <ReactMarkdown remarkPlugins={[remarkGfm]} components={gfmComponents}>
+        {content}
+      </ReactMarkdown>
+    </div>
+  )
 }
 
 export function DocumentDetailPage() {
   const { id = '' } = useParams<{ id: string }>()
   const navigate = useNavigate()
   const queryClient = useQueryClient()
+  const isAdmin = useAuthStore((s) => Boolean(s.user?.isAdmin))
 
   const [chunkPage, setChunkPage] = useState(1)
   const [activeChunkId, setActiveChunkId] = useState<string | null>(null)
+  const [tagsModalOpen, setTagsModalOpen] = useState(false)
 
   const docQuery = useQuery({
     queryKey: ['documents', 'detail', id],
     queryFn: async () => {
-      const res = await getDocument({ path: { document_id: id as any } })
+      const res = await getDocument({ path: { document_id: id } })
       return res.data!
     },
     enabled: !!id,
@@ -111,7 +146,7 @@ export function DocumentDetailPage() {
     queryKey: ['documents', 'detail', id, 'chunks', chunkPage],
     queryFn: async () => {
       const res = await listDocumentChunks({
-        path: { document_id: id as any },
+        path: { document_id: id },
         query: { page: chunkPage, page_size: CHUNK_PAGE_SIZE },
       })
       return res.data!
@@ -123,7 +158,7 @@ export function DocumentDetailPage() {
     queryKey: ['documents', 'detail', id, 'chunk', activeChunkId],
     queryFn: async () => {
       const res = await getDocumentChunk({
-        path: { document_id: id as any, chunk_id: activeChunkId! },
+        path: { document_id: id, chunk_id: activeChunkId! },
       })
       return res.data!
     },
@@ -132,8 +167,7 @@ export function DocumentDetailPage() {
 
   const retryMutation = useMutation({
     mutationFn: async () => {
-      // const res = await retryDocument({ path: { document_id: id as any } })
-      const res = await retryDocument(id as any)
+      const res = await retryDocument({ path: { document_id: id } })
       return res.data!
     },
     onSuccess: () => {
@@ -144,12 +178,27 @@ export function DocumentDetailPage() {
 
   const deleteMutation = useMutation({
     mutationFn: async () => {
-      await deleteDocument({ path: { document_id: id as any } })
+      await deleteDocument({ path: { document_id: id } })
     },
     onSuccess: () => {
       message.success('文档已删除')
       queryClient.invalidateQueries({ queryKey: ['documents'] })
       navigate('/documents')
+    },
+  })
+
+  const tagsMutation = useMutation({
+    mutationFn: async (tags: string[]) => {
+      const res = await updateDocumentPermissionTags({
+        path: { document_id: id },
+        body: { permission_tags: tags },
+      })
+      return res.data!
+    },
+    onSuccess: () => {
+      message.success('权限标签已更新')
+      queryClient.invalidateQueries({ queryKey: ['documents'] })
+      setTagsModalOpen(false)
     },
   })
 
@@ -177,7 +226,8 @@ export function DocumentDetailPage() {
             新窗口打开
           </Button>
         ) : null}
-        {canRetry ? (
+        {/* 👇 仅管理员可见的重试按钮 */}
+        {isAdmin && canRetry ? (
           <Button
             icon={<RedoOutlined />}
             loading={retryMutation.isPending}
@@ -186,26 +236,33 @@ export function DocumentDetailPage() {
             重试解析
           </Button>
         ) : null}
-        <Popconfirm
-          title="确认删除该文档？"
-          description="将同时删除文档内容、所有切片以及关联元数据。无法恢复。"
-          okText="删除"
-          okButtonProps={{ danger: true }}
-          cancelText="取消"
-          disabled={!canDelete}
-          onConfirm={() => deleteMutation.mutate()}
-        >
-          <Button
-            danger
-            icon={<DeleteOutlined />}
+        {/* 👇 仅管理员可见的删除按钮 */}
+        {isAdmin ? (
+          <Popconfirm
+            title="确认删除该文档？"
+            description="将同时删除文档内容、所有切片以及云端原文件，无法恢复。"
+            okText="删除"
+            okButtonProps={{ danger: true }}
+            cancelText="取消"
             disabled={!canDelete}
-            loading={deleteMutation.isPending}
+            onConfirm={() => deleteMutation.mutate()}
           >
-            删除
-          </Button>
-        </Popconfirm>
+            <Button
+              danger
+              icon={<DeleteOutlined />}
+              disabled={!canDelete}
+              loading={deleteMutation.isPending}
+            >
+              删除
+            </Button>
+          </Popconfirm>
+        ) : null}
       </Space>
-      <Title level={3} style={{ marginBottom: 16 }}>{doc.name}</Title>
+
+      <Title level={3} style={{ marginBottom: 16 }}>
+        {doc.name}
+      </Title>
+
       {doc.status === 'failed' && doc.error_message ? (
         <Alert
           type="error"
@@ -215,14 +272,39 @@ export function DocumentDetailPage() {
           style={{ marginBottom: 16 }}
         />
       ) : null}
+
       <Descriptions bordered column={1} size="middle" style={{ marginBottom: 24 }}>
         <Descriptions.Item label="状态">
           <Tag color={getStatusColor(doc.status)}>{getStatusLabel(doc.status)}</Tag>
         </Descriptions.Item>
         <Descriptions.Item label="ID">{doc.id}</Descriptions.Item>
-        <Descriptions.Item label="文件 Hash">{doc.file_hash}</Descriptions.Item>
+        <Descriptions.Item label="文件 hash">{doc.file_hash}</Descriptions.Item>
         <Descriptions.Item label="MIME 类型">{doc.mime_type}</Descriptions.Item>
         <Descriptions.Item label="大小">{formatSize(doc.size)}</Descriptions.Item>
+        {/* 👇 新增：权限标签与内联编辑按钮 */}
+        <Descriptions.Item label="权限标签">
+          <Space size={6} wrap>
+            {(doc.permission_tags ?? []).length === 0 ? (
+              <Tag>公开</Tag>
+            ) : (
+              (doc.permission_tags ?? []).map((t) => (
+                <Tag color={t === '*' ? 'gold' : 'blue'} key={t}>
+                  {t}
+                </Tag>
+              ))
+            )}
+            {isAdmin ? (
+              <Button
+                size="small"
+                type="link"
+                icon={<EditOutlined />}
+                onClick={() => setTagsModalOpen(true)}
+              >
+                编辑
+              </Button>
+            ) : null}
+          </Space>
+        </Descriptions.Item>
         <Descriptions.Item label="上传时间">
           {new Date(doc.created_at).toLocaleString('zh-CN')}
         </Descriptions.Item>
@@ -230,18 +312,21 @@ export function DocumentDetailPage() {
           {new Date(doc.updated_at).toLocaleString('zh-CN')}
         </Descriptions.Item>
       </Descriptions>
+
       <Card title="原文预览" style={{ marginBottom: 24 }}>
         <PreviewArea mimeType={doc.mime_type} previewUrl={previewUrl} />
       </Card>
+
       <Card title="切分结果">
-        <ChunkSection
+        <ChunksSection
           docStatus={doc.status}
-          chunksQuery={chunksQuery as any}
+          chunksQuery={chunksQuery}
           page={chunkPage}
           onPageChange={setChunkPage}
           onPickChunk={setActiveChunkId}
         />
       </Card>
+
       <Modal
         title="Chunk 完整内容"
         open={!!activeChunkId}
@@ -255,7 +340,65 @@ export function DocumentDetailPage() {
           <ChunkDetailBody chunk={chunkDetailQuery.data} />
         ) : null}
       </Modal>
+
+      {/* 👇 抽离出来的编辑标签弹窗 */}
+      {isAdmin ? (
+        <EditTagsModal
+          open={tagsModalOpen}
+          initial={doc.permission_tags ?? []}
+          loading={tagsMutation.isPending}
+          onCancel={() => setTagsModalOpen(false)}
+          onSubmit={(tags) => tagsMutation.mutate(tags)}
+        />
+      ) : null}
     </div>
+  )
+}
+
+function EditTagsModal({
+  open,
+  initial,
+  loading,
+  onCancel,
+  onSubmit,
+}: {
+  open: boolean
+  initial: string[]
+  loading: boolean
+  onCancel: () => void
+  onSubmit: (tags: string[]) => void
+}) {
+  const [form] = Form.useForm<{ permission_tags: string[] }>()
+
+  useEffect(() => {
+    if (open) {
+      form.setFieldsValue({ permission_tags: initial })
+    }
+  }, [open, initial, form])
+
+  return (
+    <Modal
+      title="编辑权限标签"
+      open={open}
+      onCancel={onCancel}
+      onOk={() => form.submit()}
+      confirmLoading={loading}
+      destroyOnHidden
+    >
+      <Form
+        form={form}
+        layout="vertical"
+        onFinish={(values) => onSubmit(values.permission_tags ?? [])}
+      >
+        <Form.Item
+          name="permission_tags"
+          label="权限标签"
+          extra="留空视为公开（所有登录用户可见）"
+        >
+          <PermissionTagsField />
+        </Form.Item>
+      </Form>
+    </Modal>
   )
 }
 
@@ -282,49 +425,7 @@ function PreviewArea({ mimeType, previewUrl }: { mimeType: string; previewUrl: s
   )
 }
 
-function formatSize(size: number): string {
-  if (size < 1024) return `${size} B`
-  if (size < 1024 * 1024) return `${(size / 1024).toFixed(1)} KB`
-  return `${(size / 1024 / 1024).toFixed(2)} MB`
-}
-
-function MarkdownPreview({ url }: { url: string }) {
-  const [content, setContent] = useState<string | null>(null)
-  const [error, setError] = useState<string | null>(null)
-
-  useEffect(() => {
-    let cancelled = false
-    setContent(null)
-    setError(null)
-    fetch(url)
-      .then(async (r) => {
-        if (!r.ok) throw new Error(`${r.status} ${r.statusText}`)
-        return r.text()
-      })
-      .then((text) => {
-        if (!cancelled) setContent(text)
-      })
-      .catch((e: Error) => {
-        if (!cancelled) setError(e.message)
-      })
-    return () => {
-      cancelled = true
-    }
-  }, [url])
-
-  if (error) return <Alert type="error" message="加载 Markdown 失败" description={error} />
-  if (content === null) return <Skeleton active />
-  return (
-    <div style={{ padding: 16, maxHeight: 600, overflow: 'auto' }}>
-      {/* 修改了这里，增加 remarkPlugins 和 components */}
-      <ReactMarkdown remarkPlugins={[remarkGfm]} components={gfmComponents}>
-        {content}
-      </ReactMarkdown>
-    </div>
-  )
-}
-
-function ChunkSection({
+function ChunksSection({
   docStatus,
   chunksQuery,
   page,
@@ -332,34 +433,37 @@ function ChunkSection({
   onPickChunk,
 }: {
   docStatus: DocumentRead['status']
-  chunksQuery: ChunksQueryResult
+  chunksQuery: any
   page: number
   onPageChange: (p: number) => void
   onPickChunk: (id: string) => void
 }) {
   if (docStatus !== 'ready') {
-    return <Empty description="等待入库完成后显示切分结果" />
+    return (
+      <Empty
+        description={`当前状态：${getStatusLabel(docStatus)}，切分结果就绪后将自动展示`}
+      />
+    )
   }
-  if (chunksQuery.isLoading || !chunksQuery.data) {
-    return <Skeleton active />
-  }
+  if (chunksQuery.isLoading) return <Skeleton active />
 
-  const { items, total, stats } = chunksQuery.data
+  const data = chunksQuery.data
+  if (!data) return <Empty />
 
-  if (total === 0) {
-    return <Empty description="没有 chunk" />
-  }
+  const { items, total, stats } = data
+  if (total === 0) return <Empty description="没有 chunk" />
 
   return (
     <>
       {stats ? (
-        <Space size="large" style={{ marginBottom: 16 }} wrap>
-          <Statistic title="切片总数" value={stats.total} />
-          <Statistic title="平均字符数" value={stats.avg_length} />
-          <Statistic title="最短" value={stats.min_length} />
-          <Statistic title="最长" value={stats.max_length} />
+        <Space size="large" wrap style={{ marginBottom: 16 }}>
+          <Statistic title="Chunk 数量" value={stats.total} />
+          <Statistic title="平均长度" value={stats.avg_length} suffix="字符" />
+          <Statistic title="最短" value={stats.min_length} suffix="字符" />
+          <Statistic title="最长" value={stats.max_length} suffix="字符" />
         </Space>
       ) : null}
+
       <List<DocumentChunkRead>
         dataSource={items}
         bordered
@@ -367,23 +471,41 @@ function ChunkSection({
           <List.Item
             style={{ cursor: 'pointer' }}
             onClick={() => onPickChunk(chunk.id)}
+            actions={[
+              <Button
+                key="detail"
+                type="link"
+                onClick={(e) => {
+                  e.stopPropagation()
+                  onPickChunk(chunk.id)
+                }}
+              >
+                查看完整内容
+              </Button>,
+            ]}
           >
             <List.Item.Meta
               title={
-                <Space wrap>
-                  <Text strong>#{chunk.chunk_index}</Text>
-                  {chunk.page_no !== null ? <Tag color="blue">第 {chunk.page_no} 页</Tag> : null}
+                <Space>
+                  <Text>#{chunk.chunk_index}</Text>
+                  {chunk.page_no ? <Tag>页 {chunk.page_no}</Tag> : null}
                   {chunk.section_path ? (
-                    <Text type="secondary" ellipsis style={{ maxWidth: 320 }}>
+                    <Text type="secondary" style={{ fontSize: 12 }}>
                       {chunk.section_path}
                     </Text>
                   ) : null}
                   <Tag>字符数 {chunk.char_count}</Tag>
-                  <Text type="secondary" code>{chunk.chunk_hash.slice(0, 8)}</Text>
+                  <Text type="secondary" code>
+                    {chunk.chunk_hash.slice(0, 8)}
+                  </Text>
                 </Space>
               }
               description={
-                <Paragraph type="secondary" style={{ marginBottom: 0, whiteSpace: 'pre-wrap' }}>
+                <Paragraph
+                  type="secondary"
+                  style={{ marginBottom: 0, color: 'rgba(0,0,0,.65)' }}
+                  ellipsis={{ rows: 2 }}
+                >
                   {chunk.content_excerpt}
                 </Paragraph>
               }
@@ -391,30 +513,33 @@ function ChunkSection({
           </List.Item>
         )}
       />
-      <Pagination
-        style={{ marginTop: 16, textAlign: 'right' }}
-        align="end"
-        current={page}
-        pageSize={CHUNK_PAGE_SIZE}
-        total={total}
-        showSizeChanger={false}
-        onChange={onPageChange}
-      />
+      <div style={{ marginTop: 12, textAlign: 'right' }}>
+        <Pagination
+          current={page}
+          pageSize={CHUNK_PAGE_SIZE}
+          total={total}
+          showSizeChanger={false}
+          onChange={onPageChange}
+        />
+      </div>
     </>
   )
 }
 
 function ChunkDetailBody({ chunk }: { chunk: DocumentChunkDetail }) {
   return (
-    <>
-      <Space wrap style={{ marginBottom: 12 }}>
-        <Text strong>#{chunk.chunk_index}</Text>
-        {chunk.page_no !== null ? <Tag color="blue">第 {chunk.page_no} 页</Tag> : null}
-        <Tag>字符数 {chunk.char_count}</Tag>
-        <Text type="secondary" code>{chunk.chunk_hash}</Text>
+    <div>
+      <Space style={{ marginBottom: 12 }} wrap>
+        <Tag>chunk_index: {chunk.chunk_index}</Tag>
+        {chunk.page_no ? <Tag>页 {chunk.page_no}</Tag> : null}
+        {chunk.section_path ? <Tag>{chunk.section_path}</Tag> : null}
+        <Tag>{chunk.char_count} 字符</Tag>
+        <Text type="secondary">hash: {chunk.chunk_hash}</Text>
       </Space>
-      {chunk.section_path ? <Paragraph type="secondary">{chunk.section_path}</Paragraph> : null}
-      <pre
+      {chunk.section_path ? (
+        <Paragraph type="secondary">{chunk.section_path}</Paragraph>
+      ) : null}
+      <Paragraph
         style={{
           background: '#fafafa',
           border: '1px solid #f0f0f0',
@@ -423,10 +548,11 @@ function ChunkDetailBody({ chunk }: { chunk: DocumentChunkDetail }) {
           overflow: 'auto',
           whiteSpace: 'pre-wrap',
           wordBreak: 'break-word',
+          borderRadius: 4,
         }}
       >
         {chunk.content}
-      </pre>
-    </>
+      </Paragraph>
+    </div>
   )
 }

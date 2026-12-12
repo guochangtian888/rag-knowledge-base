@@ -48,15 +48,31 @@ export type AgentStep = {
 };
 
 /**
+ * AssignRolesRequest
+ */
+export type AssignRolesRequest = {
+    /**
+     * Role Ids
+     */
+    role_ids?: Array<string>;
+};
+
+/**
  * Body_uploadDocument
  */
 export type BodyUploadDocument = {
     /**
      * File
      *
-     * 待上传文档（PDF/DOCS/Markdown/HTML）
+     * 待上传文档（PDF / DOCX / Markdown / HTML）
      */
     file: Blob | File;
+    /**
+     * Permission Tags
+     *
+     * JSON 数组字符串，例如 ["public","hr"]; 空 / 不传视为公开
+     */
+    permission_tags?: string | null;
 };
 
 /**
@@ -374,6 +390,18 @@ export type DocumentListResponse = {
 };
 
 /**
+ * DocumentPermissionTagsUpdate
+ *
+ * admin 改文档可见性标签的请求体。
+ */
+export type DocumentPermissionTagsUpdate = {
+    /**
+     * Permission Tags
+     */
+    permission_tags?: Array<string>;
+};
+
+/**
  * DocumentRead
  */
 export type DocumentRead = {
@@ -405,6 +433,14 @@ export type DocumentRead = {
      * Error Message
      */
     error_message?: string | null;
+    /**
+     * Permission Tags
+     */
+    permission_tags?: Array<string>;
+    /**
+     * Created By
+     */
+    created_by?: string | null;
     /**
      * Created At
      */
@@ -827,6 +863,60 @@ export type HealthStatus = {
 };
 
 /**
+ * LoginRequest
+ */
+export type LoginRequest = {
+    /**
+     * Username
+     */
+    username: string;
+    /**
+     * Password
+     */
+    password: string;
+};
+
+/**
+ * LoginResponse
+ */
+export type LoginResponse = {
+    /**
+     * Access Token
+     */
+    access_token: string;
+    /**
+     * Token Type
+     */
+    token_type?: 'bearer';
+    user: UserRead;
+    /**
+     * Permission Tags
+     */
+    permission_tags?: Array<string>;
+    /**
+     * Is Admin
+     */
+    is_admin: boolean;
+};
+
+/**
+ * MeResponse
+ *
+ * 当前登录用户视图：用户基础信息 + 合并后的有效权限标签 + 是否管理员。
+ */
+export type MeResponse = {
+    user: UserRead;
+    /**
+     * Permission Tags
+     */
+    permission_tags?: Array<string>;
+    /**
+     * Is Admin
+     */
+    is_admin: boolean;
+};
+
+/**
  * MessageRead
  */
 export type MessageRead = {
@@ -936,6 +1026,168 @@ export type RetrievalMeta = {
 };
 
 /**
+ * RoleCreate
+ */
+export type RoleCreate = {
+    /**
+     * Name
+     */
+    name: string;
+    /**
+     * Description
+     */
+    description?: string;
+    /**
+     * Permission Tags
+     */
+    permission_tags?: Array<string>;
+};
+
+/**
+ * RoleRead
+ */
+export type RoleRead = {
+    /**
+     * Id
+     */
+    id: string;
+    /**
+     * Name
+     */
+    name: string;
+    /**
+     * Description
+     */
+    description: string;
+    /**
+     * Permission Tags
+     */
+    permission_tags?: Array<string>;
+    /**
+     * Created At
+     */
+    created_at: string;
+};
+
+/**
+ * RoleUpdate
+ *
+ * name 字段刻意不暴露：策略代码以角色名为锚（"admin"），不允许改名。
+ */
+export type RoleUpdate = {
+    /**
+     * Description
+     */
+    description?: string | null;
+    /**
+     * Permission Tags
+     */
+    permission_tags?: Array<string> | null;
+};
+
+/**
+ * UserCreate
+ */
+export type UserCreate = {
+    /**
+     * Username
+     */
+    username: string;
+    /**
+     * Password
+     */
+    password: string;
+    /**
+     * Display Name
+     */
+    display_name: string;
+    /**
+     * Role Ids
+     */
+    role_ids?: Array<string>;
+};
+
+/**
+ * UserPage
+ */
+export type UserPage = {
+    /**
+     * Items
+     */
+    items: Array<UserRead>;
+    /**
+     * Total
+     */
+    total: number;
+    /**
+     * Page
+     */
+    page: number;
+    /**
+     * Page Size
+     */
+    page_size: number;
+};
+
+/**
+ * UserRead
+ *
+ * 用户响应。role 列表里只展示必要字段，权限标签由前端从 roles 推。
+ */
+export type UserRead = {
+    /**
+     * Id
+     */
+    id: string;
+    /**
+     * Username
+     */
+    username: string;
+    /**
+     * Display Name
+     */
+    display_name: string;
+    /**
+     * Status
+     */
+    status: 'active' | 'disabled';
+    /**
+     * Roles
+     */
+    roles?: Array<RoleRead>;
+    /**
+     * Created At
+     */
+    created_at: string;
+    /**
+     * Updated At
+     */
+    updated_at: string;
+};
+
+/**
+ * UserUpdate
+ *
+ * PATCH 请求体；字段均可选。
+ *
+ * password 字段如果传非空字符串则重置密码；传 None 不动密码。
+ */
+export type UserUpdate = {
+    /**
+     * Display Name
+     */
+    display_name?: string | null;
+    /**
+     * Status
+     */
+    status?: 'active' | 'disabled' | null;
+    /**
+     * Password
+     */
+    password?: string | null;
+};
+
+/**
  * ValidationError
  */
 export type ValidationError = {
@@ -1031,6 +1283,12 @@ export type HealthCosResponse = HealthCosResponses[keyof HealthCosResponses];
 
 export type ListDocumentsData = {
     body?: never;
+    headers?: {
+        /**
+         * Authorization
+         */
+        Authorization?: string | null;
+    };
     path?: never;
     query?: {
         /**
@@ -1071,6 +1329,12 @@ export type ListDocumentsResponse = ListDocumentsResponses[keyof ListDocumentsRe
 
 export type UploadDocumentData = {
     body: BodyUploadDocument;
+    headers?: {
+        /**
+         * Authorization
+         */
+        Authorization?: string | null;
+    };
     path?: never;
     query?: never;
     url: '/api/documents';
@@ -1096,6 +1360,12 @@ export type UploadDocumentResponse = UploadDocumentResponses[keyof UploadDocumen
 
 export type DeleteDocumentData = {
     body?: never;
+    headers?: {
+        /**
+         * Authorization
+         */
+        Authorization?: string | null;
+    };
     path: {
         /**
          * Document Id
@@ -1126,6 +1396,12 @@ export type DeleteDocumentResponse = DeleteDocumentResponses[keyof DeleteDocumen
 
 export type GetDocumentData = {
     body?: never;
+    headers?: {
+        /**
+         * Authorization
+         */
+        Authorization?: string | null;
+    };
     path: {
         /**
          * Document Id
@@ -1156,6 +1432,12 @@ export type GetDocumentResponse = GetDocumentResponses[keyof GetDocumentResponse
 
 export type RetryDocumentData = {
     body?: never;
+    headers?: {
+        /**
+         * Authorization
+         */
+        Authorization?: string | null;
+    };
     path: {
         /**
          * Document Id
@@ -1184,8 +1466,50 @@ export type RetryDocumentResponses = {
 
 export type RetryDocumentResponse = RetryDocumentResponses[keyof RetryDocumentResponses];
 
+export type UpdateDocumentPermissionTagsData = {
+    body: DocumentPermissionTagsUpdate;
+    headers?: {
+        /**
+         * Authorization
+         */
+        Authorization?: string | null;
+    };
+    path: {
+        /**
+         * Document Id
+         */
+        document_id: string;
+    };
+    query?: never;
+    url: '/api/documents/{document_id}/permission-tags';
+};
+
+export type UpdateDocumentPermissionTagsErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type UpdateDocumentPermissionTagsError = UpdateDocumentPermissionTagsErrors[keyof UpdateDocumentPermissionTagsErrors];
+
+export type UpdateDocumentPermissionTagsResponses = {
+    /**
+     * Successful Response
+     */
+    200: DocumentRead;
+};
+
+export type UpdateDocumentPermissionTagsResponse = UpdateDocumentPermissionTagsResponses[keyof UpdateDocumentPermissionTagsResponses];
+
 export type DownloadDocumentData = {
     body?: never;
+    headers?: {
+        /**
+         * Authorization
+         */
+        Authorization?: string | null;
+    };
     path: {
         /**
          * Document Id
@@ -1199,6 +1523,12 @@ export type DownloadDocumentData = {
          * 1=强制下载，0=尝试内联预览
          */
         download?: number;
+        /**
+         * Token
+         *
+         * Bearer token (iframe/新窗口无法带 header 时使用)
+         */
+        token?: string | null;
     };
     url: '/api/documents/{document_id}/file';
 };
@@ -1221,6 +1551,12 @@ export type DownloadDocumentResponses = {
 
 export type ListDocumentChunksData = {
     body?: never;
+    headers?: {
+        /**
+         * Authorization
+         */
+        Authorization?: string | null;
+    };
     path: {
         /**
          * Document Id
@@ -1260,6 +1596,12 @@ export type ListDocumentChunksResponse = ListDocumentChunksResponses[keyof ListD
 
 export type GetDocumentChunkData = {
     body?: never;
+    headers?: {
+        /**
+         * Authorization
+         */
+        Authorization?: string | null;
+    };
     path: {
         /**
          * Document Id
@@ -1294,6 +1636,12 @@ export type GetDocumentChunkResponse = GetDocumentChunkResponses[keyof GetDocume
 
 export type ListConversationsData = {
     body?: never;
+    headers?: {
+        /**
+         * Authorization
+         */
+        Authorization?: string | null;
+    };
     path?: never;
     query?: {
         /**
@@ -1328,6 +1676,12 @@ export type ListConversationsResponse = ListConversationsResponses[keyof ListCon
 
 export type DeleteConversationData = {
     body?: never;
+    headers?: {
+        /**
+         * Authorization
+         */
+        Authorization?: string | null;
+    };
     path: {
         /**
          * Conversation Id
@@ -1358,6 +1712,12 @@ export type DeleteConversationResponse = DeleteConversationResponses[keyof Delet
 
 export type GetConversationData = {
     body?: never;
+    headers?: {
+        /**
+         * Authorization
+         */
+        Authorization?: string | null;
+    };
     path: {
         /**
          * Conversation Id
@@ -1388,6 +1748,12 @@ export type GetConversationResponse = GetConversationResponses[keyof GetConversa
 
 export type CreateConversationData = {
     body: ConversationCreate;
+    headers?: {
+        /**
+         * Authorization
+         */
+        Authorization?: string | null;
+    };
     path?: never;
     query?: never;
     url: '/api/conversations/';
@@ -1413,6 +1779,12 @@ export type CreateConversationResponse = CreateConversationResponses[keyof Creat
 
 export type StreamChatData = {
     body: ChatRequest;
+    headers?: {
+        /**
+         * Authorization
+         */
+        Authorization?: string | null;
+    };
     path: {
         /**
          * Conversation Id
@@ -1441,10 +1813,25 @@ export type StreamChatResponses = {
 
 export type ListEvaluationDatasetsData = {
     body?: never;
+    headers?: {
+        /**
+         * Authorization
+         */
+        Authorization?: string | null;
+    };
     path?: never;
     query?: never;
     url: '/api/evaluations/datasets';
 };
+
+export type ListEvaluationDatasetsErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type ListEvaluationDatasetsError = ListEvaluationDatasetsErrors[keyof ListEvaluationDatasetsErrors];
 
 export type ListEvaluationDatasetsResponses = {
     /**
@@ -1457,6 +1844,12 @@ export type ListEvaluationDatasetsResponse = ListEvaluationDatasetsResponses[key
 
 export type ListEvaluationRunsData = {
     body?: never;
+    headers?: {
+        /**
+         * Authorization
+         */
+        Authorization?: string | null;
+    };
     path?: never;
     query?: {
         /**
@@ -1491,6 +1884,12 @@ export type ListEvaluationRunsResponse = ListEvaluationRunsResponses[keyof ListE
 
 export type CreateEvaluationRunData = {
     body: EvaluationRunCreate;
+    headers?: {
+        /**
+         * Authorization
+         */
+        Authorization?: string | null;
+    };
     path?: never;
     query?: never;
     url: '/api/evaluations/runs';
@@ -1516,6 +1915,12 @@ export type CreateEvaluationRunResponse = CreateEvaluationRunResponses[keyof Cre
 
 export type DeleteEvaluationRunData = {
     body?: never;
+    headers?: {
+        /**
+         * Authorization
+         */
+        Authorization?: string | null;
+    };
     path: {
         /**
          * Run Id
@@ -1546,6 +1951,12 @@ export type DeleteEvaluationRunResponse = DeleteEvaluationRunResponses[keyof Del
 
 export type GetEvaluationRunData = {
     body?: never;
+    headers?: {
+        /**
+         * Authorization
+         */
+        Authorization?: string | null;
+    };
     path: {
         /**
          * Run Id
@@ -1576,6 +1987,12 @@ export type GetEvaluationRunResponse = GetEvaluationRunResponses[keyof GetEvalua
 
 export type ListEvaluationItemsData = {
     body?: never;
+    headers?: {
+        /**
+         * Authorization
+         */
+        Authorization?: string | null;
+    };
     path: {
         /**
          * Run Id
@@ -1623,6 +2040,12 @@ export type ListEvaluationItemsResponse = ListEvaluationItemsResponses[keyof Lis
 
 export type GetEvaluationItemData = {
     body?: never;
+    headers?: {
+        /**
+         * Authorization
+         */
+        Authorization?: string | null;
+    };
     path: {
         /**
          * Item Id
@@ -1653,6 +2076,12 @@ export type GetEvaluationItemResponse = GetEvaluationItemResponses[keyof GetEval
 
 export type UpdateEvaluationItemData = {
     body: EvaluationItemUpdate;
+    headers?: {
+        /**
+         * Authorization
+         */
+        Authorization?: string | null;
+    };
     path: {
         /**
          * Item Id
@@ -1680,3 +2109,374 @@ export type UpdateEvaluationItemResponses = {
 };
 
 export type UpdateEvaluationItemResponse = UpdateEvaluationItemResponses[keyof UpdateEvaluationItemResponses];
+
+export type LoginData = {
+    body: LoginRequest;
+    path?: never;
+    query?: never;
+    url: '/api/auth/login';
+};
+
+export type LoginErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type LoginError = LoginErrors[keyof LoginErrors];
+
+export type LoginResponses = {
+    /**
+     * Successful Response
+     */
+    200: LoginResponse;
+};
+
+export type LoginResponse2 = LoginResponses[keyof LoginResponses];
+
+export type GetCurrentUserData = {
+    body?: never;
+    headers?: {
+        /**
+         * Authorization
+         */
+        Authorization?: string | null;
+    };
+    path?: never;
+    query?: never;
+    url: '/api/auth/me';
+};
+
+export type GetCurrentUserErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type GetCurrentUserError = GetCurrentUserErrors[keyof GetCurrentUserErrors];
+
+export type GetCurrentUserResponses = {
+    /**
+     * Successful Response
+     */
+    200: MeResponse;
+};
+
+export type GetCurrentUserResponse = GetCurrentUserResponses[keyof GetCurrentUserResponses];
+
+export type ListUsersData = {
+    body?: never;
+    headers?: {
+        /**
+         * Authorization
+         */
+        Authorization?: string | null;
+    };
+    path?: never;
+    query?: {
+        /**
+         * Page
+         */
+        page?: number;
+        /**
+         * Page Size
+         */
+        page_size?: number;
+    };
+    url: '/api/users';
+};
+
+export type ListUsersErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type ListUsersError = ListUsersErrors[keyof ListUsersErrors];
+
+export type ListUsersResponses = {
+    /**
+     * Successful Response
+     */
+    200: UserPage;
+};
+
+export type ListUsersResponse = ListUsersResponses[keyof ListUsersResponses];
+
+export type CreateUserData = {
+    body: UserCreate;
+    headers?: {
+        /**
+         * Authorization
+         */
+        Authorization?: string | null;
+    };
+    path?: never;
+    query?: never;
+    url: '/api/users';
+};
+
+export type CreateUserErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type CreateUserError = CreateUserErrors[keyof CreateUserErrors];
+
+export type CreateUserResponses = {
+    /**
+     * Successful Response
+     */
+    201: UserRead;
+};
+
+export type CreateUserResponse = CreateUserResponses[keyof CreateUserResponses];
+
+export type DeleteUserData = {
+    body?: never;
+    headers?: {
+        /**
+         * Authorization
+         */
+        Authorization?: string | null;
+    };
+    path: {
+        /**
+         * User Id
+         */
+        user_id: string;
+    };
+    query?: never;
+    url: '/api/users/{user_id}';
+};
+
+export type DeleteUserErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type DeleteUserError = DeleteUserErrors[keyof DeleteUserErrors];
+
+export type DeleteUserResponses = {
+    /**
+     * Successful Response
+     */
+    204: void;
+};
+
+export type DeleteUserResponse = DeleteUserResponses[keyof DeleteUserResponses];
+
+export type UpdateUserData = {
+    body: UserUpdate;
+    headers?: {
+        /**
+         * Authorization
+         */
+        Authorization?: string | null;
+    };
+    path: {
+        /**
+         * User Id
+         */
+        user_id: string;
+    };
+    query?: never;
+    url: '/api/users/{user_id}';
+};
+
+export type UpdateUserErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type UpdateUserError = UpdateUserErrors[keyof UpdateUserErrors];
+
+export type UpdateUserResponses = {
+    /**
+     * Successful Response
+     */
+    200: UserRead;
+};
+
+export type UpdateUserResponse = UpdateUserResponses[keyof UpdateUserResponses];
+
+export type AssignUserRolesData = {
+    body: AssignRolesRequest;
+    headers?: {
+        /**
+         * Authorization
+         */
+        Authorization?: string | null;
+    };
+    path: {
+        /**
+         * User Id
+         */
+        user_id: string;
+    };
+    query?: never;
+    url: '/api/users/{user_id}/roles';
+};
+
+export type AssignUserRolesErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type AssignUserRolesError = AssignUserRolesErrors[keyof AssignUserRolesErrors];
+
+export type AssignUserRolesResponses = {
+    /**
+     * Successful Response
+     */
+    200: UserRead;
+};
+
+export type AssignUserRolesResponse = AssignUserRolesResponses[keyof AssignUserRolesResponses];
+
+export type ListRolesData = {
+    body?: never;
+    headers?: {
+        /**
+         * Authorization
+         */
+        Authorization?: string | null;
+    };
+    path?: never;
+    query?: never;
+    url: '/api/roles';
+};
+
+export type ListRolesErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type ListRolesError = ListRolesErrors[keyof ListRolesErrors];
+
+export type ListRolesResponses = {
+    /**
+     * Response Listroles
+     *
+     * Successful Response
+     */
+    200: Array<RoleRead>;
+};
+
+export type ListRolesResponse = ListRolesResponses[keyof ListRolesResponses];
+
+export type CreateRoleData = {
+    body: RoleCreate;
+    headers?: {
+        /**
+         * Authorization
+         */
+        Authorization?: string | null;
+    };
+    path?: never;
+    query?: never;
+    url: '/api/roles';
+};
+
+export type CreateRoleErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type CreateRoleError = CreateRoleErrors[keyof CreateRoleErrors];
+
+export type CreateRoleResponses = {
+    /**
+     * Successful Response
+     */
+    201: RoleRead;
+};
+
+export type CreateRoleResponse = CreateRoleResponses[keyof CreateRoleResponses];
+
+export type DeleteRoleData = {
+    body?: never;
+    headers?: {
+        /**
+         * Authorization
+         */
+        Authorization?: string | null;
+    };
+    path: {
+        /**
+         * Role Id
+         */
+        role_id: string;
+    };
+    query?: never;
+    url: '/api/roles/{role_id}';
+};
+
+export type DeleteRoleErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type DeleteRoleError = DeleteRoleErrors[keyof DeleteRoleErrors];
+
+export type DeleteRoleResponses = {
+    /**
+     * Successful Response
+     */
+    204: void;
+};
+
+export type DeleteRoleResponse = DeleteRoleResponses[keyof DeleteRoleResponses];
+
+export type UpdateRoleData = {
+    body: RoleUpdate;
+    headers?: {
+        /**
+         * Authorization
+         */
+        Authorization?: string | null;
+    };
+    path: {
+        /**
+         * Role Id
+         */
+        role_id: string;
+    };
+    query?: never;
+    url: '/api/roles/{role_id}';
+};
+
+export type UpdateRoleErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type UpdateRoleError = UpdateRoleErrors[keyof UpdateRoleErrors];
+
+export type UpdateRoleResponses = {
+    /**
+     * Successful Response
+     */
+    200: RoleRead;
+};
+
+export type UpdateRoleResponse = UpdateRoleResponses[keyof UpdateRoleResponses];

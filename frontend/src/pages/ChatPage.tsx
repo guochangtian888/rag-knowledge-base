@@ -34,12 +34,15 @@ import { ConversationSidebar } from '@/components/ConversationSidebar'
 import { QueryRoutePanel } from '@/components/QueryRoutePanel'
 import { TraceIdPanel } from '@/components/TraceIdPanel'
 import { formatApiError } from '@/utils/errors'
+// 👇 引入用户 Store
+import { useAuthStore } from '@/stores/authStore'
 
 const { Title, Paragraph, Text } = Typography
 const { TextArea } = Input
 const { Sider, Content } = Layout
 
-const STORAGE_KEY = 'rag.chat.conversation_id'
+// 👇 修改：改成前缀
+const STORAGE_KEY_PREFIX = 'rag.chat.conversation_id'
 const REFUSAL_ANSWER = '抱歉，知识库中没有找到与该问题相关的可靠依据。'
 
 type AssistantStatus = 'streaming' | 'verifying' | 'done' | 'error'
@@ -82,14 +85,26 @@ function fromServerMessage(m: MessageRead): UiMessage {
 
 export function ChatPage() {
     const queryClient = useQueryClient()
+
+    // 👇 获取 userId 并定义 storageKey
+    const userId = useAuthStore((s) => s.user?.id)
+    const storageKey = `${STORAGE_KEY_PREFIX}.${userId}`
+
+    // 👇 初始化时用 storageKey
     const [conversationId, setConversationId] = useState<string | null>(
-        () => localStorage.getItem(STORAGE_KEY),
+        () => (userId ? localStorage.getItem(storageKey) : null),
     )
     const [draft, setDraft] = useState('')
     const [pendingMessages, setPendingMessages] = useState<UiMessage[]>([])
     const [isStreaming, setIsStreaming] = useState(false)
     const abortRef = useRef<AbortController | null>(null)
     const scrollRef = useRef<HTMLDivElement>(null)
+
+    // 处理用户切换的情况（如果 userId 变化，重置 conversationId）
+    useEffect(() => {
+        const stored = userId ? localStorage.getItem(storageKey) : null
+        setConversationId(stored)
+    }, [userId, storageKey])
 
     // 创建会话
     const createMutation = useMutation({
@@ -98,7 +113,8 @@ export function ChatPage() {
             return res.data!
         },
         onSuccess: async (conversation) => {
-            localStorage.setItem(STORAGE_KEY, conversation.id)
+            // 👇 替换 storageKey
+            if (userId) localStorage.setItem(storageKey, conversation.id)
             setConversationId(conversation.id)
             setPendingMessages([])
             queryClient.removeQueries({ queryKey: ['conversation'] })
@@ -108,11 +124,11 @@ export function ChatPage() {
 
     // 没有 conversation_id 时自动创建一个
     useEffect(() => {
-        if (!conversationId && !createMutation.isPending) {
+        if (!conversationId && !createMutation.isPending && userId) {
             createMutation.mutate()
         }
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [conversationId])
+    }, [conversationId, userId])
 
     // 拉取历史消息
     const historyQuery = useQuery({
@@ -155,7 +171,8 @@ export function ChatPage() {
         abortRef.current?.abort()
         setPendingMessages([])
         setIsStreaming(false)
-        localStorage.setItem(STORAGE_KEY, id)
+        // 👇 替换 storageKey
+        if (userId) localStorage.setItem(storageKey, id)
         setConversationId(id)
     }
 
@@ -171,10 +188,12 @@ export function ChatPage() {
 
         if (remainingItems.length > 0) {
             const nextId = remainingItems[0].id
-            localStorage.setItem(STORAGE_KEY, nextId)
+            // 👇 替换 storageKey
+            if (userId) localStorage.setItem(storageKey, nextId)
             setConversationId(nextId)
         } else {
-            localStorage.removeItem(STORAGE_KEY)
+            // 👇 替换 storageKey
+            if (userId) localStorage.removeItem(storageKey)
             setConversationId(null)
         }
     }
@@ -224,7 +243,6 @@ export function ChatPage() {
                 onEvent: (event: ChatStreamEvent) => {
                     switch (event.type) {
                         case 'start':
-                            // 记录 traceId 和 traceUrl
                             updateAssistant((prev) => ({
                                 ...prev,
                                 traceId: event.traceId,
@@ -500,7 +518,6 @@ function MessageBubble({ message }: MessageBubbleProps) {
                     </div>
                 )}
 
-                {/* 渲染 TraceIdPanel，放在 QueryRoutePanel 之前 */}
                 {!isUser && message.traceId ? (
                     <TraceIdPanel traceId={message.traceId} traceUrl={message.traceUrl} />
                 ) : null}

@@ -1,13 +1,35 @@
 from dataclasses import dataclass
-
 from collections.abc import Sequence
 from uuid import UUID
 
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, select, and_, or_
 from sqlalchemy.ext.asyncio import AsyncSession
-
 from sqlalchemy.orm import selectinload
-from app.db.models import Document,DocumentChunk
+from sqlalchemy.sql.elements import ColumnElement
+
+from app.db.models import Document, DocumentChunk
+
+# 通配权限标签：admin 角色持有，含义"无视权限过滤"
+WILDCARD_PERMISSION_TAG = "*"
+
+
+def _permission_where(permission_tags: list[str] | None) -> ColumnElement[bool] | None:
+    """构造文档可见性 WHERE 条件。
+    - None: 调用方（评测 / 启动期种子）显式不限制
+    - 含 "*": admin 通配，不加条件
+    - 其他: '空权限标签视为公开' OR '数组重叠'
+
+    返回 None 表示不附加任何额外 WHERE；非 None 时由调用方 .where() 拼上。
+    """
+    if permission_tags is None:
+        return None
+    if WILDCARD_PERMISSION_TAG in permission_tags:
+        return None
+    return or_(
+        func.cardinality(Document.permission_tags) == 0,
+        Document.permission_tags.op("&&")(permission_tags),
+    )
+
 
 @dataclass(frozen=True)
 class ChunkStats:
@@ -18,6 +40,7 @@ class ChunkStats:
     avg_length: int
     min_length: int
     max_length: int
+
 
 class DocumentChunkRepository:
     def __init__(self, session: AsyncSession) -> None:
@@ -34,10 +57,10 @@ class DocumentChunkRepository:
         await self.session.execute(stmt)
 
     async def list_paginated_by_document(
-        self,
-        document_id: UUID,
-        page: int,
-        page_size: int,
+            self,
+            document_id: UUID,
+            page: int,
+            page_size: int,
     ) -> tuple[list[DocumentChunk], int]:
         offset = (page - 1) * page_size
         items_stmt = (
@@ -59,9 +82,9 @@ class DocumentChunkRepository:
         return list(items), int(total)
 
     async def get_for_document(
-        self,
-        document_id: UUID,
-        chunk_id: UUID,
+            self,
+            document_id: UUID,
+            chunk_id: UUID,
     ) -> DocumentChunk | None:
         """按 document_id + chunk_id 双条件查询。
         强校验归属，避免拿A文档的id越权读B文档的chunk。
@@ -96,32 +119,42 @@ class DocumentChunkRepository:
             self,
             query_embedding: list[float],
             top_k: int,
-    ) ->list[tuple[DocumentChunk,float]]:
+            *,
+            permission_tags: list[str] | None = None,
+    ) -> list[tuple[DocumentChunk, float]]:
         """ 按cosine 距离做top-k向量检索。
         - 仅检索状态为ready的文档（避免拿到尚未完成入库的脏chunk）
         - 返回（chunk,distance)列表，distance越小越相似（pgvector cosine_distance
         - 用selectinload 把所属Document 一并加载，方便上层直接读document.name
         而不会在发 N次lazy load查询
         """
-        distance = DocumentChunk.embedding.cosine_distance(query_embedding)
+        distance_expr = DocumentChunk.embedding.cosine_distance(query_embedding)
+
+        conditions: list[ColumnElement[bool]] = [
+            Document.status == "ready",
+        ]
+        perm_where = _permission_where(permission_tags)
+        if perm_where is not None:
+            conditions.append(perm_where)
 
         stmt = (
-            select(DocumentChunk,distance.label("distance"))
-            .join(Document,Document.id == DocumentChunk.document_id)
-            .where(Document.status == "ready")
-            .order_by(distance.asc())
-            .limit(top_k)
+            select(DocumentChunk, distance_expr.label("distance"))
+            .join(Document, Document.id == DocumentChunk.document_id)
+            .where(and_(*conditions))
+            .order_by(distance_expr.asc())
             .limit(top_k)
             .options(selectinload(DocumentChunk.document))
         )
         rows = (await self.session.execute(stmt)).all()
-        return [(chunk,float(distance)) for chunk,distance in rows]
+        return [(chunk, float(distance)) for chunk, distance in rows]
 
     async def keyword_search(
             self,
             query: str,
             top_k: int,
-    ) -> list[tuple[DocumentChunk,float]]:
+            *,
+            permission_tags: list[str] | None = None,
+    ) -> list[tuple[DocumentChunk, float]]:
         """ 中文全文检索 Top-k：plainto_tsquery + ts_rank
         - 用chinese_zh 文本搜索配置（zhparser切词，迁移里建好）
         - plainto_tsquery: 自动把多个词and起来，对用户输入容错最好
@@ -129,25 +162,24 @@ class DocumentChunkRepository:
         - 仅命中status = ‘ready’ 文档，避免拿到尚未完成入库的脏chunk
         - 返回 （chunk,ts_rank ） 列表，ts_rank 越大越相关
         """
-        tsquery = func.plainto_tsquery("chinese_zh",query)
-        rank_expr = func.ts_rank(DocumentChunk.content_tsv,tsquery)
+        tsquery = func.plainto_tsquery("chinese_zh", query)
+        rank_expr = func.ts_rank(DocumentChunk.content_tsv, tsquery)
+
+        conditions: list[ColumnElement[bool]] = [
+            Document.status == "ready",
+            DocumentChunk.content_tsv.op("@@")(tsquery),
+        ]
+        perm_where = _permission_where(permission_tags)
+        if perm_where is not None:
+            conditions.append(perm_where)
+
         stmt = (
-            select(DocumentChunk,rank_expr.label("rank"))
-            .join(Document,Document.id == DocumentChunk.document_id)
-            .where(
-                Document.status == "ready",
-                DocumentChunk.content_tsv.op("@@")(tsquery),
-            )
+            select(DocumentChunk, rank_expr.label("rank"))
+            .join(Document, Document.id == DocumentChunk.document_id)
+            .where(and_(*conditions))
             .order_by(rank_expr.desc())
             .limit(top_k)
             .options(selectinload(DocumentChunk.document))
         )
         rows = (await self.session.execute(stmt)).all()
-        return [(chunk,float(rank)) for chunk,rank in rows]
-
-
-
-
-
-
-
+        return [(chunk, float(rank)) for chunk, rank in rows]

@@ -1,5 +1,6 @@
-import {fetchEventSource} from '@microsoft/fetch-event-source'
-import type {AgentStep, CitationRead, QueryRouteRead} from '@/client/types.gen'
+import { fetchEventSource } from '@microsoft/fetch-event-source'
+import type { AgentStep, CitationRead, QueryRouteRead } from '@/client/types.gen'
+import { getAuthToken, useAuthStore } from '@/stores/authStore'
 
 export interface ChatStartEvent {
     type: 'start'
@@ -78,16 +79,33 @@ export async function streamChat({
                                      signal,
                                      onEvent,
                                  }: StreamChatParams): Promise<void> {
+    const token = getAuthToken()
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' }
+    if (token) {
+        headers.Authorization = `Bearer ${token}`
+    }
+
     await fetchEventSource(
         `/api/conversations/${conversationId}/chat`,
         {
             method: 'POST',
-            headers: {'Content-Type': 'application/json'},
-            body: JSON.stringify({question}),
+            headers, // 👈 使用带 Token 的 headers
+            body: JSON.stringify({ question }),
             signal,
             // 默认会在 tab 切换到后台时关闭连接，问答场景不希望中断
             openWhenHidden: true,
             async onopen(response) {
+
+                if (response.status === 401) {
+                    useAuthStore.getState().logout()
+                    if (window.location.pathname !== '/login') {
+                        const back = window.location.pathname + window.location.search
+                        window.location.replace(`/login?back=${encodeURIComponent(back)}`)
+                    }
+                    throw new FatalSseError('请先登录')
+                }
+
+                // 原有的类型校验逻辑
                 if (response.ok && response.headers.get('content-type')?.includes('text/event-stream')) {
                     return
                 }
@@ -107,16 +125,16 @@ export async function streamChat({
                         })
                         break
                     case 'query_route':
-                        onEvent({type: 'query_route', queryRoute: data as QueryRouteRead})
+                        onEvent({ type: 'query_route', queryRoute: data as QueryRouteRead })
                         break
                     case 'agent_steps':
-                        onEvent({type: 'agent_steps', steps: (data.steps ?? []) as AgentStep[]})
+                        onEvent({ type: 'agent_steps', steps: (data.steps ?? []) as AgentStep[] })
                         break
                     case 'citations':
-                        onEvent({type: 'citations', citations: data.citations ?? []})
+                        onEvent({ type: 'citations', citations: data.citations ?? [] })
                         break
                     case 'token':
-                        onEvent({type: 'token', delta: data.delta ?? ''})
+                        onEvent({ type: 'token', delta: data.delta ?? '' })
                         break
                     case 'verify_result':
                         onEvent({
@@ -134,7 +152,7 @@ export async function streamChat({
                         })
                         break
                     case 'error':
-                        onEvent({type: 'error', code: data.code ?? 'error', message: data.message ?? ''})
+                        onEvent({ type: 'error', code: data.code ?? 'error', message: data.message ?? '' })
                         break
                 }
             },

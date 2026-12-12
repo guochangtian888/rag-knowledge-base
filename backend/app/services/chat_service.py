@@ -21,6 +21,11 @@ from app.workflows.rag_state import RAGState
 import time
 from dataclasses import dataclass, field
 
+from app.db.models import User
+from app.services.permission_service import (
+WILDCARD_PERMISSION_TAG,compute_user_permission_tags
+)
+
 logger = get_logger(__name__)
 
 @dataclass(frozen=True)
@@ -124,29 +129,30 @@ def _serialize_agent_steps(state: RAGState) -> list[dict]:
 class ChatService:
     """ 注意：
     - 非流式接口（创建会话/历史）使用fastAPI注入的请求级session
-    - 流式问答使用独立的session（与请求生命周期解耦），由stream_anwer 内部管理
+    - 流式问答使用独立的session（与请求生命周期解耦），由 stream_anwer 内部管理
     """
 
     def __init__(self, session: AsyncSession) -> None:
         self.session = session
 
-    async def create_conversation(self, title: str = "新对话") -> Conversation:
+    async def create_conversation(self, title: str = "新对话", *, user_id: UUID) -> Conversation:
         repo = ConversationRepository(self.session)
         conversation = await repo.create(title=title)
+        conversation.user_id = user_id # 绑定归属人
         await self.session.commit()
         await self.session.refresh(conversation)
         return conversation
 
-    async def get_conversation(self, conversation_id: UUID) -> Conversation:
+    async def get_conversation(self, conversation_id: UUID, *, user_id: UUID | None = None) -> Conversation:
         repo = ConversationRepository(self.session)
-        conversation = await repo.get(conversation_id)
+        conversation = await repo.get(conversation_id, user_id=user_id)
         if conversation is None:
             raise NotFoundException("会话不存在")
         return conversation
 
-    async def list_messages(self, conversation_id: UUID) -> tuple[Conversation, list[Message]]:
-        # 先校验会话存在，避免 “空会话” 和 “会话不存在” 被混淆
-        conversation = await self.get_conversation(conversation_id)
+    async def list_messages(self, conversation_id: UUID, *, user_id: UUID | None = None) -> tuple[Conversation, list[Message]]:
+        # 先校验会话存在且有权限，避免 “空会话” 和 “越权访问” 被混淆
+        conversation = await self.get_conversation(conversation_id, user_id=user_id)
         repo = ConversationRepository(self.session)
         messages = await repo.list_message(conversation_id)
         return conversation, messages
@@ -171,14 +177,14 @@ class ChatService:
         state["user_message_id"] = user_msg.id
 
     async def list_conversations(
-            self, page: int,page_size: int
+            self, page: int,page_size: int, *, user_id: UUID | None = None
     ) -> tuple[list[tuple[Conversation,int]],int]:
         repo = ConversationRepository(self.session)
-        return await repo.list_page(page=page, page_size=page_size)
+        return await repo.list_page(page=page, page_size=page_size, user_id=user_id)
 
-    async def delete_conversation(self, conversation_id: UUID) -> None:
+    async def delete_conversation(self, conversation_id: UUID, *, user_id: UUID | None = None) -> None:
         repo = ConversationRepository(self.session)
-        deleted = await repo.delete(conversation_id)
+        deleted = await repo.delete(conversation_id, user_id=user_id)
         if not deleted:
             raise NotFoundException("会话不存在")
         await self.session.commit()
@@ -252,6 +258,7 @@ class ChatService:
             "conversation_id": UUID(int=0),  # 占位，评测不写库所以用不到
             "question": question,
             "chat_history": [],
+            "permissions": [WILDCARD_PERMISSION_TAG],
             "trace_id": trace_id,
         }
 
@@ -327,11 +334,14 @@ class ChatService:
     async def stream_answer(
             self,
             conversation_id: UUID,
-            question: str
+            question: str,
+            *,
+            current_user: User,
     ) -> AsyncIterator[dict]:
 
         # 校验会话存在用service自带的session：流式跑独立session
-        await self.get_conversation(conversation_id)
+        await self.get_conversation(conversation_id, user_id=current_user.id)
+        permissions = compute_user_permission_tags(current_user)
 
         async with AsyncSessionLocal() as session:
             try:
@@ -341,6 +351,7 @@ class ChatService:
                 state: RAGState = {
                     "conversation_id": conversation_id,
                     "question": question,
+                    "permissions": permissions,
                     "trace_id": trace_id,
                 }
 

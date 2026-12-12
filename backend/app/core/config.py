@@ -101,6 +101,19 @@ class Settings(BaseSettings):
     # 包含 workspace/org 信息所以是私有的，配置后才下发跳转连接给前端
     langsmith_run_url_prefix: str = ""
 
+    # ====== 认证 ======
+    # JWT 签名密钥：为空时启动期间打 ERROR 警告但不阻断（避免忘记配跑不起来）
+    jwt_secret: str = ""
+    jwt_algorithm: str = "HS256"
+    # token 默认24小时过期
+    jwt_expire_minutes: int = 1440
+
+    # 首次启动种子管理员账号：库内已有用户时跳过
+    default_admin_username: str = "admin"
+    default_admin_password: str = "admin"
+    default_admin_display_name: str = "管理员"
+
+
     @property
     def observability_enabled(self) -> bool:
         """langSmith 实际生效条i按：开关打开 + key 配置。缺失任一个都视为关闭。"""

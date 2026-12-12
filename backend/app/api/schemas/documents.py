@@ -1,9 +1,8 @@
-import configparser
 from datetime import datetime
 from typing import Literal
 from uuid import UUID
 
-from pydantic import BaseModel,ConfigDict,Field
+from pydantic import BaseModel, ConfigDict, Field
 
 # 与app.db.models.DocumentStatus 同步，用Literal 让前端openapi-typescript
 # 生成精确的字面量联合类型，而不是宽string
@@ -15,6 +14,7 @@ DocumentStatusValue = Literal[
     "failed"
 ]
 
+
 class DocumentRead(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -25,17 +25,30 @@ class DocumentRead(BaseModel):
     size: int
     status: DocumentStatusValue
     error_message: str | None = None
+
+    # 空数组视为"公开"；非空数组与用户有效权限标签做重叠匹配
+    permission_tags: list[str] = Field(default_factory=list)
+    # 上传者 user_id；用户被硬删后置 None
+    created_by: UUID | None = None
+
     created_at: datetime
     updated_at: datetime
+
+class DocumentPermissionTagsUpdate(BaseModel):
+    """admin 改文档可见性标签的请求体。"""
+    permission_tags: list[str] = Field(default_factory=list)
+
 
 class DocumentListResponse(BaseModel):
     items: list[DocumentRead]
     total: int
     page: int = Field(ge=1)
-    page_size: int = Field(ge=1,le=100)
+    page_size: int = Field(ge=1, le=100)
+
 
 # chunk 列表里只返回截断后的摘要，避免长chunk 撑爆响应，查看完整内容走详情接口
 _CONTENT_EXCERPT_LIMIT = 100
+
 
 class DocumentChunkRead(BaseModel):
     """ chunk 列表项。content_excerpt 已在 API 层截断到固定长度。"""
@@ -49,7 +62,7 @@ class DocumentChunkRead(BaseModel):
     chunk_hash: str
 
     @classmethod
-    def from_orm_chunk(cls,chunk) -> "DocumentChunkRead": # type:ignore[no-untyped-def]
+    def from_orm_chunk(cls, chunk) -> "DocumentChunkRead":  # type:ignore[no-untyped-def]
         content = chunk.content
         excerpt = content[:_CONTENT_EXCERPT_LIMIT]
         if len(content) > _CONTENT_EXCERPT_LIMIT:
@@ -64,6 +77,7 @@ class DocumentChunkRead(BaseModel):
             chunk_hash=chunk.chunk_hash,
         )
 
+
 class DocumentChunkStats(BaseModel):
     """ 切分统计，直观看到 chunk_size/overlap 配置的实际效果。"""
     total: int
@@ -71,11 +85,12 @@ class DocumentChunkStats(BaseModel):
     min_length: int
     max_length: int
 
+
 class DocumentChunkListResponse(BaseModel):
     items: list[DocumentChunkRead]
     total: int
     page: int = Field(ge=1)
-    page_size: int = Field(ge=1,le=100)
+    page_size: int = Field(ge=1, le=100)
     stats: DocumentChunkStats | None = None
 
 
@@ -94,7 +109,7 @@ class DocumentChunkDetail(BaseModel):
     created_at: datetime
 
     @classmethod
-    def from_orm_chunk(cls,chunk) -> "DocumentChunkDetail": # type: ignore[no-untyped-def]
+    def from_orm_chunk(cls, chunk) -> "DocumentChunkDetail":  # type: ignore[no-untyped-def]
         return cls(
             id=chunk.id,
             document_id=chunk.document_id,
@@ -106,24 +121,3 @@ class DocumentChunkDetail(BaseModel):
             chunk_hash=chunk.chunk_hash,
             created_at=chunk.created_at,
         )
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
